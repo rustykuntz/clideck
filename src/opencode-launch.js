@@ -1,231 +1,31 @@
 const { execFileSync } = require('child_process');
 const { randomBytes } = require('crypto');
-const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('fs');
+const { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('fs');
 const { tmpdir } = require('os');
-const { join } = require('path');
+const { basename, join } = require('path');
 const { pathToFileURL } = require('url');
 const { augmentedPath } = require('./custom-command');
 
-// OpenCode 1.x: a single-file plugin loaded from the `plugin` config field.
-const V1_PLUGIN_SOURCE = `
-const env = globalThis.process?.env || {};
-const endpoint = (route) => new URL(\`/hooks/\${env.CLIDECK_NEXT_SESSION_ID}/\${route}\`, env.CLIDECK_URL || \`http://127.0.0.1:\${env.CLIDECK_NEXT_PORT}\`).href;
-let primarySession = '';
-let latestText = '';
-let currentModel = null;
-let providerClient = null;
-let providersPromise = null;
+// Each launch gets its own copy of the bridge, so upgrading CliDeck while a
+// session runs never swaps the plugin under it.
+const V1_BRIDGE = join(__dirname, 'opencode-bridge-v1.mjs');
+const V2_BRIDGE = join(__dirname, 'opencode-bridge-v2.mjs');
 
-async function post(route, payload = {}) {
-  try {
-    await fetch(endpoint(route), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-  } catch {}
-}
-
-async function contextWindow() {
-  if (!providerClient || !currentModel) return 0;
-  if (!providersPromise) providersPromise = providerClient.provider.list().catch(() => null);
-  const response = await providersPromise;
-  const data = response?.data || response || {};
-  const providers = data.all || data.providers || [];
-  const provider = providers.find?.((item) => item?.id === currentModel.providerID);
-  return Number(provider?.models?.[currentModel.modelID]?.limit?.context || 0);
-}
-
-export const CliDeckNextBridge = async ({ client }) => {
-  providerClient = client;
-  await post('session-start');
-  return { event: async ({ event }) => {
-    const properties = event?.properties || {};
-    const sessionID = properties.sessionID || properties.info?.id || properties.part?.sessionID || '';
-    if (!primarySession && sessionID && (
-      event?.type === 'session.created'
-      || (event?.type === 'message.updated' && properties.info?.role === 'user')
-      || (event?.type === 'session.status' && properties.status?.type === 'busy')
-    )) {
-      primarySession = sessionID;
-      await post('session-start', { session_id: sessionID });
-      if (event?.type === 'session.created') await post('idle', { session_id: sessionID });
-    }
-    if (!primarySession || sessionID !== primarySession) return;
-
-    if (event.type === 'message.updated' && properties.info?.role === 'user') latestText = '';
-    if (event.type === 'message.updated' && properties.info?.role === 'assistant') {
-      currentModel = {
-        providerID: properties.info.providerID || '',
-        modelID: properties.info.modelID || '',
-      };
-    }
-    if (event.type === 'message.part.updated') {
-      const part = properties.part || {};
-      if (part.type === 'text' && part.time) latestText = part.text || '';
-      if (part.type === 'step-finish') {
-        const windowTokens = await contextWindow();
-        const tokens = part.tokens || {};
-        const usedTokens = Number(tokens.total ?? (
-          Number(tokens.input || 0)
-          + Number(tokens.output || 0)
-          + Number(tokens.reasoning || 0)
-          + Number(tokens.cache?.read || 0)
-          + Number(tokens.cache?.write || 0)
-        ));
-        if (usedTokens >= 0 && windowTokens > 0) {
-          await post('context', {
-            context_usage: { used_tokens: usedTokens, window_tokens: windowTokens },
-          });
-        }
-      }
-    }
-    if (event.type === 'session.status' && properties.status?.type === 'busy') {
-      await post('start', { session_id: primarySession });
-    }
-    if ((event.type === 'session.status' && properties.status?.type === 'idle')
-      || event.type === 'session.idle') {
-      await post('stop', {
-        session_id: primarySession,
-        last_assistant_message: latestText,
-      });
-    }
-  } };
-};
-`;
-
-
-// OpenCode 2.x: plugins are directories listed under `plugins`, export a default
-// `{ id, setup }` definition and run inside an OpenCode server. That server may be
-// shared by every OpenCode client, so routing comes from the plugin options
-// written into this launch's config, never from process.env.
-const V2_PLUGIN_SOURCE = `
-const TERMINAL = new Set([
-  'session.execution.succeeded',
-  'session.execution.failed',
-  'session.execution.interrupted',
+// OpenCode 2.x subcommands. Launching one of these is not an interactive
+// session, so CliDeck adds neither a server nor a session flag.
+const SUBCOMMANDS = new Set([
+  'acp', 'api', 'attach', 'auth', 'debug', 'machine', 'mcp', 'mini', 'models', 'pair',
+  'plugin', 'reload', 'run', 'serve', 'service', 'session', 'stats', 'uninstall',
+  'update', 'upgrade',
 ]);
-
-export default {
-  id: 'clideck.bridge',
-  setup(ctx) {
-    const options = ctx.options || {};
-    const sessionId = String(options.sessionId || '');
-    const baseUrl = String(options.url || '');
-    if (!sessionId || !baseUrl) return;
-
-    let primarySession = String(options.nativeSessionId || '');
-    let latestText = '';
-    let currentModel = null;
-    const topLevel = new Map();
-    const windows = new Map();
-    const controller = new AbortController();
-
-    async function post(route, payload = {}) {
-      try {
-        await fetch(new URL(\`/hooks/\${encodeURIComponent(sessionId)}/\${route}\`, baseUrl), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(5000),
-        });
-      } catch {}
-    }
-
-    async function isTopLevel(sessionID) {
-      if (topLevel.has(sessionID)) return topLevel.get(sessionID);
-      let result = false;
-      try {
-        const session = await ctx.session.get({ sessionID });
-        result = Boolean(session) && !session.parentID;
-      } catch {}
-      topLevel.set(sessionID, result);
-      return result;
-    }
-
-    async function adopt(sessionID) {
-      primarySession = sessionID;
-      latestText = '';
-      currentModel = null;
-      await post('session-start', { session_id: sessionID });
-    }
-
-    async function contextWindow() {
-      if (!currentModel?.providerID || !currentModel?.id) return 0;
-      const key = \`\${currentModel.providerID}/\${currentModel.id}\`;
-      if (!windows.has(key)) {
-        windows.set(key, ctx.model.list().then((response) => {
-          const models = Array.isArray(response) ? response : response?.data || [];
-          const model = models.find((item) => item?.providerID === currentModel.providerID
-            && (item?.id === currentModel.id || item?.modelID === currentModel.id));
-          return Number(model?.limit?.context || 0);
-        }).catch(() => 0));
-      }
-      return windows.get(key);
-    }
-
-    async function handle(event) {
-      const data = event?.data || {};
-      const sessionID = String(data.sessionID || '');
-      if (!sessionID) return;
-
-      if (event.type === 'session.created') {
-        topLevel.set(sessionID, !data.parentID);
-        // A new top-level session in this terminal (for example /new) replaces
-        // the conversation CliDeck should resume.
-        if (!data.parentID && sessionID !== primarySession) await adopt(sessionID);
-        return;
-      }
-      if (sessionID !== primarySession) {
-        // Switching to another existing conversation shows up as its first run.
-        if (event.type !== 'session.execution.started' || !(await isTopLevel(sessionID))) return;
-        await adopt(sessionID);
-      }
-
-      if (event.type === 'session.execution.started') {
-        latestText = '';
-        await post('start', { session_id: sessionID });
-      } else if (event.type === 'session.step.started') {
-        currentModel = data.model || currentModel;
-      } else if (event.type === 'session.text.ended') {
-        if (String(data.text || '').trim()) latestText = data.text;
-      } else if (event.type === 'session.step.ended') {
-        const tokens = data.tokens || {};
-        const usedTokens = Number(tokens.input || 0) + Number(tokens.output || 0)
-          + Number(tokens.reasoning || 0) + Number(tokens.cache?.read || 0)
-          + Number(tokens.cache?.write || 0);
-        const windowTokens = await contextWindow();
-        if (windowTokens > 0) {
-          await post('context', {
-            context_usage: { used_tokens: usedTokens, window_tokens: windowTokens },
-          });
-        }
-      } else if (TERMINAL.has(event.type)) {
-        await post('stop', { session_id: sessionID, last_assistant_message: latestText });
-      }
-    }
-
-    (async () => {
-      if (primarySession) await post('session-start', { session_id: primarySession });
-      else await post('session-start');
-      try {
-        for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-          try { await handle(event); } catch {}
-        }
-      } catch {}
-    })();
-
-    return () => controller.abort();
-  },
-};
-`;
 
 const SESSION_ID_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 let lastIdTime = 0;
 let idCounter = 0;
 
-// Same shape as OpenCode's own session IDs ("ses_" + 12 hex digits of an inverted
-// timestamp + 14 random characters), so new sessions sort with native ones.
+// Mirrors OpenCode 2.x's own descending session IDs: "ses_" + 12 hex digits of an
+// inverted millisecond timestamp and counter + 14 base-62 characters. Matching the
+// shape keeps CliDeck-created sessions sorted with native ones.
 // `opencode --session <id>` creates the session under this ID when it does not exist.
 function createNativeSessionId(now = Date.now()) {
   if (now !== lastIdTime) {
@@ -242,46 +42,53 @@ function createNativeSessionId(now = Date.now()) {
 
 const majorVersions = new Map();
 
+// Returns OpenCode's major version, or null when it cannot be read. Only the
+// OpenCode binary itself is asked: a wrapper such as `npx` or `bunx` would
+// report its own version. The answer is cached for the life of the engine.
 function opencodeMajorVersion(command) {
+  if (!/^opencode(?:\.exe|\.cmd)?$/i.test(basename(String(command || '')))) return null;
   if (majorVersions.has(command)) return majorVersions.get(command);
   let major = null;
   try {
     const output = execFileSync(command, ['--version'], {
       encoding: 'utf8',
-      timeout: 5000,
+      timeout: 3000,
       stdio: ['ignore', 'pipe', 'ignore'],
       env: { ...process.env, PATH: augmentedPath(process.env.PATH) },
     });
     const match = String(output).match(/(\d+)\.\d+\.\d+/);
     if (match) major = Number(match[1]);
   } catch {}
-  // Only cache a real answer, so an install or upgrade after a failed check is seen.
+  // Only cache a real answer, so an install after a failed check is seen.
   if (major !== null) majorVersions.set(command, major);
   return major;
 }
 
-function writeGuide(dir, agentGuide) {
-  if (!agentGuide) return null;
-  const guidePath = join(dir, 'CLIDECK.md');
-  writeFileSync(guidePath, agentGuide, { mode: 0o600 });
-  return guidePath;
+function hasFlag(args, long, short) {
+  return args.some((arg) => arg === long || arg === short || arg.startsWith(`${long}=`));
 }
 
-function writeConfig(configPath, fields, guidePath) {
+function writeLaunchConfig(dir, fields, agentGuide) {
+  const configPath = join(dir, 'opencode.json');
+  let guidePath = '';
+  if (agentGuide) {
+    guidePath = join(dir, 'CLIDECK.md');
+    writeFileSync(guidePath, agentGuide, { mode: 0o600 });
+  }
   writeFileSync(configPath, `${JSON.stringify({
     $schema: 'https://opencode.ai/config.json',
     ...fields,
     ...(guidePath && { instructions: [guidePath] }),
   }, null, 2)}\n`, { mode: 0o600 });
+  return configPath;
 }
 
+// OpenCode 1.x: a single-file plugin under `plugin`, routed through the environment.
 function createLegacyLaunch({ command, port, sessionId, resumeHandle, agentGuide }) {
   const dir = mkdtempSync(join(tmpdir(), 'clideck-next-opencode-'));
   const pluginPath = join(dir, 'bridge.js');
-  const configPath = join(dir, 'opencode.json');
-  writeFileSync(pluginPath, V1_PLUGIN_SOURCE, { mode: 0o600 });
-  writeConfig(configPath, { plugin: [pathToFileURL(pluginPath).href] }, writeGuide(dir, agentGuide));
-
+  copyFileSync(V1_BRIDGE, pluginPath);
+  const configPath = writeLaunchConfig(dir, { plugin: [pathToFileURL(pluginPath).href] }, agentGuide);
   return {
     command,
     args: resumeHandle ? ['--session', resumeHandle] : [],
@@ -294,6 +101,9 @@ function createLegacyLaunch({ command, port, sessionId, resumeHandle, agentGuide
   };
 }
 
+// OpenCode 2.x: plugins are folders under `plugins` with a default `{ id, setup }`
+// export, and they run inside an OpenCode server rather than the terminal process.
+// Routing therefore travels in the plugin options of this launch's config.
 function createOpenCodeLaunch({
   command = 'opencode', port, serverUrl, sessionId, resumeHandle, agentGuide, extraArgs = [],
   detectMajorVersion = opencodeMajorVersion,
@@ -303,40 +113,42 @@ function createOpenCodeLaunch({
     return createLegacyLaunch({ command, port, sessionId, resumeHandle, agentGuide });
   }
 
+  const userArgs = extraArgs.map(String);
+  const subcommand = userArgs.length > 0 && SUBCOMMANDS.has(userArgs[0]);
+  // The user's own arguments win: a chosen server, or a chosen conversation.
+  const chosenServer = hasFlag(userArgs, '--server') || userArgs.includes('--standalone');
+  const chosenSession = hasFlag(userArgs, '--session', '-s') || hasFlag(userArgs, '--continue', '-c')
+    || hasFlag(userArgs, '--fork');
+
+  // CliDeck picks the native ID for a new conversation so that the bridge can
+  // report it the moment the plugin loads, before the first prompt. Without an
+  // ID the bridge adopts the first top-level conversation it sees.
+  const nativeSessionId = subcommand || chosenSession ? '' : (resumeHandle || createNativeSessionId());
+
   const dir = mkdtempSync(join(tmpdir(), 'clideck-next-opencode-'));
   const pluginDir = join(dir, 'bridge');
-  const configPath = join(dir, 'opencode.json');
   mkdirSync(pluginDir, { mode: 0o700 });
-  writeFileSync(join(pluginDir, 'index.js'), V2_PLUGIN_SOURCE, { mode: 0o600 });
-
-  // CliDeck picks the native ID up front, so the conversation can be resumed
-  // even before the bridge has reported anything.
-  const nativeSessionId = resumeHandle || createNativeSessionId();
-  writeConfig(configPath, {
+  copyFileSync(V2_BRIDGE, join(pluginDir, 'index.js'));
+  const configPath = writeLaunchConfig(dir, {
     plugins: [{
       package: pluginDir,
-      options: {
-        url: serverUrl || `http://127.0.0.1:${port}`,
-        sessionId,
-        nativeSessionId,
-      },
+      options: { url: serverUrl || `http://127.0.0.1:${port}`, sessionId, nativeSessionId },
     }],
-  }, writeGuide(dir, agentGuide));
+  }, agentGuide);
 
-  // The shared background service keys configuration by directory, so two
-  // CliDeck sessions in one project would share one config and one bridge.
-  // A private server per terminal loads this launch's config. Respect a user
-  // who chose a server explicitly through the OpenCode arguments.
-  const chosenServer = extraArgs.some((arg) => arg === '--standalone' || arg === '--server'
-    || String(arg).startsWith('--server='));
+  // The shared background service reads its configuration per project folder,
+  // not from this terminal's OPENCODE_CONFIG, so its plugins would not get this
+  // launch's options. A private server per terminal loads this config. With a
+  // user-chosen `--server` the bridge does not load and CliDeck falls back to
+  // reading the screen.
+  const args = [];
+  if (!subcommand && !chosenServer) args.push('--standalone');
+  if (nativeSessionId) args.push('--session', nativeSessionId);
+
   return {
     command,
-    args: [...(chosenServer ? [] : ['--standalone']), '--session', nativeSessionId],
-    env: {
-      OPENCODE_CONFIG: configPath,
-      CLIDECK_NEXT_PORT: String(port),
-      CLIDECK_NEXT_SESSION_ID: sessionId,
-    },
+    args,
+    env: { OPENCODE_CONFIG: configPath },
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   };
 }

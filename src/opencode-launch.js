@@ -11,11 +11,11 @@ const { augmentedPath } = require('./custom-command');
 const V1_BRIDGE = join(__dirname, 'opencode-bridge-v1.mjs');
 const V2_BRIDGE = join(__dirname, 'opencode-bridge-v2.mjs');
 
-// OpenCode 2.x subcommands, from `opencode --help` in 2.4.6 (plus `attach`). Launching
+// OpenCode 2.x subcommands, from `opencode --help` in 2.4.6. Launching
 // one of these is not an interactive session, so CliDeck adds neither a server nor a
 // session flag. Re-check this list against `opencode --help` when OpenCode adds commands.
 const SUBCOMMANDS = new Set([
-  'acp', 'api', 'attach', 'auth', 'debug', 'machine', 'mcp', 'mini', 'models', 'pair',
+  'acp', 'api', 'auth', 'debug', 'machine', 'mcp', 'mini', 'models', 'pair',
   'plugin', 'reload', 'run', 'serve', 'service', 'session', 'stats', 'uninstall',
   'update', 'upgrade',
 ]);
@@ -76,7 +76,7 @@ function hasFlag(args, long, short) {
 }
 
 // OpenCode flags that take a separate value, so that value is not read as a subcommand.
-const VALUE_FLAGS = new Set(['--server', '--session', '-s', '--prompt', '--log-level', '--fork']);
+const VALUE_FLAGS = new Set(['--server', '--session', '-s', '--prompt', '-p', '--log-level']);
 
 function firstPositional(args) {
   for (let index = 0; index < args.length; index += 1) {
@@ -90,12 +90,26 @@ function firstPositional(args) {
 // The arguments OpenCode itself receives. For a custom command such as
 // `npx opencode-ai@2 --auto`, the wrapper's own arguments up to and including the
 // OpenCode package are not OpenCode's and must not be read as OpenCode flags.
+// The OpenCode package or program inside a wrapper command: `opencode`,
+// `opencode-ai`, `opencode-ai@1.4.2` or a path ending in `/opencode`.
+const PACKAGE_RE = /(?:^|[/@])opencode(?:-ai)?(?:@|$)/i;
+
 function openCodeArgs(command, commandArgs, extraArgs) {
   const wrapper = commandArgs.map(String);
   const providerArgs = extraArgs.map(String).slice(wrapper.length);
   if (isOpenCodeBinary(command)) return [...wrapper, ...providerArgs];
-  const packageIndex = wrapper.findIndex((arg) => /(?:^|[/@])opencode(?:-ai)?(?:@|$)/i.test(arg));
+  // The last match, so `npx -p opencode-ai opencode run` reads `run`.
+  const packageIndex = wrapper.findLastIndex((arg) => PACKAGE_RE.test(arg));
   return [...(packageIndex === -1 ? [] : wrapper.slice(packageIndex + 1)), ...providerArgs];
+}
+
+// A wrapper that pins OpenCode's version, such as `npx opencode-ai@1`, states the
+// major version itself. Returns null when there is no wrapper or no pin.
+function pinnedMajorVersion(command, commandArgs) {
+  if (isOpenCodeBinary(command)) return null;
+  const token = commandArgs.map(String).find((arg) => PACKAGE_RE.test(arg)) || '';
+  const match = token.match(/opencode(?:-ai)?@[~^=v]*(\d+)(?:\.|$)/i);
+  return match ? Number(match[1]) : null;
 }
 
 function writeLaunchConfig(dir, fields, agentGuide) {
@@ -138,7 +152,7 @@ function createOpenCodeLaunch({
   command = 'opencode', port, serverUrl, sessionId, resumeHandle, agentGuide, extraArgs = [],
   commandArgs = [], detectMajorVersion = opencodeMajorVersion,
 }) {
-  const major = detectMajorVersion(command);
+  const major = pinnedMajorVersion(command, commandArgs) ?? detectMajorVersion(command);
   if (major !== null && major < 2) {
     return createLegacyLaunch({ command, port, sessionId, resumeHandle, agentGuide });
   }
@@ -147,8 +161,7 @@ function createOpenCodeLaunch({
   const subcommand = SUBCOMMANDS.has(firstPositional(userArgs));
   // The user's own arguments win: a chosen server, or a chosen conversation.
   const chosenServer = hasFlag(userArgs, '--server') || userArgs.includes('--standalone');
-  const chosenSession = hasFlag(userArgs, '--session', '-s') || hasFlag(userArgs, '--continue', '-c')
-    || hasFlag(userArgs, '--fork');
+  const chosenSession = hasFlag(userArgs, '--session', '-s') || hasFlag(userArgs, '--continue', '-c');
 
   // CliDeck picks the native ID for a new conversation so that the bridge can
   // report it the moment the plugin loads, before the first prompt. Without an

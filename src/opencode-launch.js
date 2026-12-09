@@ -11,8 +11,9 @@ const { augmentedPath } = require('./custom-command');
 const V1_BRIDGE = join(__dirname, 'opencode-bridge-v1.mjs');
 const V2_BRIDGE = join(__dirname, 'opencode-bridge-v2.mjs');
 
-// OpenCode 2.x subcommands. Launching one of these is not an interactive
-// session, so CliDeck adds neither a server nor a session flag.
+// OpenCode 2.x subcommands, from `opencode --help` in 2.4.6 (plus `attach`). Launching
+// one of these is not an interactive session, so CliDeck adds neither a server nor a
+// session flag. Re-check this list against `opencode --help` when OpenCode adds commands.
 const SUBCOMMANDS = new Set([
   'acp', 'api', 'attach', 'auth', 'debug', 'machine', 'mcp', 'mini', 'models', 'pair',
   'plugin', 'reload', 'run', 'serve', 'service', 'session', 'stats', 'uninstall',
@@ -44,9 +45,15 @@ const majorVersions = new Map();
 
 // Returns OpenCode's major version, or null when it cannot be read. Only the
 // OpenCode binary itself is asked: a wrapper such as `npx` or `bunx` would
-// report its own version. The answer is cached for the life of the engine.
+// report its own version, and Node will not run a Windows .cmd shim without a
+// shell. Anything else returns null and gets the 2.x launch. The answer is
+// cached for the life of the engine.
+function isOpenCodeBinary(command) {
+  return /^opencode(?:\.exe)?$/i.test(basename(String(command || '')));
+}
+
 function opencodeMajorVersion(command) {
-  if (!/^opencode(?:\.exe|\.cmd)?$/i.test(basename(String(command || '')))) return null;
+  if (!isOpenCodeBinary(command)) return null;
   if (majorVersions.has(command)) return majorVersions.get(command);
   let major = null;
   try {
@@ -66,6 +73,29 @@ function opencodeMajorVersion(command) {
 
 function hasFlag(args, long, short) {
   return args.some((arg) => arg === long || arg === short || arg.startsWith(`${long}=`));
+}
+
+// OpenCode flags that take a separate value, so that value is not read as a subcommand.
+const VALUE_FLAGS = new Set(['--server', '--session', '-s', '--prompt', '--log-level', '--fork']);
+
+function firstPositional(args) {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (VALUE_FLAGS.has(arg)) index += 1;
+    else if (!arg.startsWith('-')) return arg;
+  }
+  return '';
+}
+
+// The arguments OpenCode itself receives. For a custom command such as
+// `npx opencode-ai@2 --auto`, the wrapper's own arguments up to and including the
+// OpenCode package are not OpenCode's and must not be read as OpenCode flags.
+function openCodeArgs(command, commandArgs, extraArgs) {
+  const wrapper = commandArgs.map(String);
+  const providerArgs = extraArgs.map(String).slice(wrapper.length);
+  if (isOpenCodeBinary(command)) return [...wrapper, ...providerArgs];
+  const packageIndex = wrapper.findIndex((arg) => /(?:^|[/@])opencode(?:-ai)?(?:@|$)/i.test(arg));
+  return [...(packageIndex === -1 ? [] : wrapper.slice(packageIndex + 1)), ...providerArgs];
 }
 
 function writeLaunchConfig(dir, fields, agentGuide) {
@@ -106,15 +136,15 @@ function createLegacyLaunch({ command, port, sessionId, resumeHandle, agentGuide
 // Routing therefore travels in the plugin options of this launch's config.
 function createOpenCodeLaunch({
   command = 'opencode', port, serverUrl, sessionId, resumeHandle, agentGuide, extraArgs = [],
-  detectMajorVersion = opencodeMajorVersion,
+  commandArgs = [], detectMajorVersion = opencodeMajorVersion,
 }) {
   const major = detectMajorVersion(command);
   if (major !== null && major < 2) {
     return createLegacyLaunch({ command, port, sessionId, resumeHandle, agentGuide });
   }
 
-  const userArgs = extraArgs.map(String);
-  const subcommand = userArgs.length > 0 && SUBCOMMANDS.has(userArgs[0]);
+  const userArgs = openCodeArgs(command, commandArgs, extraArgs);
+  const subcommand = SUBCOMMANDS.has(firstPositional(userArgs));
   // The user's own arguments win: a chosen server, or a chosen conversation.
   const chosenServer = hasFlag(userArgs, '--server') || userArgs.includes('--standalone');
   const chosenSession = hasFlag(userArgs, '--session', '-s') || hasFlag(userArgs, '--continue', '-c')
@@ -139,8 +169,8 @@ function createOpenCodeLaunch({
   // The shared background service reads its configuration per project folder,
   // not from this terminal's OPENCODE_CONFIG, so its plugins would not get this
   // launch's options. A private server per terminal loads this config. With a
-  // user-chosen `--server` the bridge does not load and CliDeck falls back to
-  // reading the screen.
+  // user-chosen `--server` the bridge does not load, so CliDeck gets no status,
+  // final text or resume handle for that session.
   const args = [];
   if (!subcommand && !chosenServer) args.push('--standalone');
   if (nativeSessionId) args.push('--session', nativeSessionId);

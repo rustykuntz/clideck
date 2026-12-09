@@ -48,7 +48,9 @@ function createCustomCommandProvider(commandConfig) {
       ...native,
       createLaunch(options) {
         const [command, ...args] = parseCommand(commandConfig.command);
-        const launch = native.createLaunch({ ...options, command, extraArgs: [...args, ...(options.extraArgs || [])] });
+        const launch = native.createLaunch({
+          ...options, command, commandArgs: args, extraArgs: [...args, ...(options.extraArgs || [])],
+        });
         return { ...launch, args: [...args, ...(launch.args || [])], env: { ...commandConfig.env, ...launch.env } };
       },
     };

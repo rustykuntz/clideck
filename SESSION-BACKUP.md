@@ -15,13 +15,19 @@ added stopped, ready to resume when you choose. Selected settings are applied;
 saved prompts, custom commands and custom themes are merged by ID, keeping unrelated
 entries. Older session-only CliDeck backups can also be restored here.
 
-For a move to another computer, use CliDeck 2.8.2 or newer on both machines.
-Make a fresh backup on the old machine. The ZIP includes the available native
-conversation files for every saved Claude Code and Codex session it can find. Restore the ZIP on the
-new machine and select those sessions, even if you already restored them from
-an older JSON backup. Restore adds missing conversations to the corresponding local agent
-profile and preserves existing files. The preview lists any Claude or Codex conversations
-that were unavailable on the source machine.
+Install this version on both computers and make a fresh ZIP on the source machine.
+Each selected session carries its saved CliDeck messages. For Claude Code and
+Codex, CliDeck also retains the provider conversation while it is available and
+includes it in the ZIP. Retention begins with existing sessions when the upgraded
+engine starts and follows new sessions. Deleting the CliDeck session removes its
+retained copy.
+
+If a Claude transcript had already disappeared before the upgrade, restore can
+rebuild a resumable text conversation from the recorded user and assistant
+messages. Restore identifies these sessions. Tool calls, attachments and any
+unrecorded exchanges require an original transcript. If neither source exists,
+restore identifies the missing conversation. Select previously imported sessions
+again to fill missing files. Existing local conversations take priority.
 
 Project files, terminal scrollback and viewer files require a separate transfer.
 Working directories stay as saved. Other providers still need their own native

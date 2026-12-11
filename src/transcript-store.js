@@ -157,24 +157,26 @@ class TranscriptStore {
     const known = validIds ? new Set(validIds) : null;
     for (const file of readdirSync(this.directory).filter((name) => name.endsWith('.jsonl'))) {
       const id = basename(file, '.jsonl');
-      const path = join(this.directory, file);
       if (!SAFE_SESSION_ID.test(id) || (known && !known.has(id))) {
         // A recovered registry can be older than these files. Only explicit session
         // deletion may remove them; startup must preserve recovery material.
         continue;
       }
-      try {
-        const size = statSync(path).size;
-        const { records } = readBackward(
-          path,
-          size,
-          (values) => entriesTextBytes(values) >= this.cacheLimit,
-        );
-        const text = records.map(({ entry }) => entry.text).join('\n');
-        if (text) this.cache.set(id, tailUtf8(text, this.cacheLimit));
-        if (records.length) onLatestEntry?.(id, records.at(-1).entry);
-      } catch {}
+      try { this.refresh(id, onLatestEntry); } catch {}
     }
+  }
+
+  refresh(id, onLatestEntry) {
+    const path = this.path(id);
+    const size = statSync(path).size;
+    const { records } = readBackward(
+      path,
+      size,
+      (values) => entriesTextBytes(values) >= this.cacheLimit,
+    );
+    const text = records.map(({ entry }) => entry.text).join('\n');
+    if (text) this.cache.set(id, tailUtf8(text, this.cacheLimit));
+    if (records.length) onLatestEntry?.(id, records.at(-1).entry);
   }
 
   append(sessionId, role, text, timestamp) {

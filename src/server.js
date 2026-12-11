@@ -59,6 +59,7 @@ const { createCustomCommandProvider, parseCommand, augmentedPath } = require('./
 const { PluginManager } = require('./plugin-manager');
 const { createAgentSessionGuide } = require('./agent-session-guide');
 const { PluginHttp } = require('./plugin-http');
+const { NativeHistory } = require('./native-history');
 const { exportWorkspace, readWorkspace } = require('./portable-backup');
 const { MAX_BACKUP_BYTES, createBackup, previewBackup, restoreBackup } = require('./backup');
 
@@ -145,6 +146,7 @@ class HeadlessServer {
       dataDir: options.dataDir || this.persistence.dataDir,
       freshInstall,
     });
+    this.nativeHistory = new NativeHistory(this);
     this.transcriptStore = options.transcriptStore || new TranscriptStore({
       dataDir: options.dataDir || this.persistence.dataDir,
       validIds: this.persistence.list().map((entry) => entry.id),
@@ -247,6 +249,7 @@ class HeadlessServer {
 
   async listen() {
     await this.pluginManager.start();
+    this.nativeSeed = this.nativeHistory.seed().catch(error => console.warn('Could not retain existing conversations:', error.message));
     return new Promise((resolve, reject) => {
       this.httpServer.once('error', reject);
       this.httpServer.listen(this.port, this.host, () => {
@@ -376,7 +379,9 @@ class HeadlessServer {
     this.pluginRequests?.removeSession(sessionId);
     this.agentErrors.clearSession(sessionId);
     this.contentStore.removeSession(sessionId);
-    return this.persistence.remove(sessionId);
+    const removed = this.persistence.remove(sessionId);
+    if (removed) this.nativeHistory.remove(sessionId);
+    return removed;
   }
 
   createSession(message = {}) {
@@ -690,6 +695,7 @@ class HeadlessServer {
     });
     session.on('resume-metadata', (metadata) => {
       this.persistence.recordResumeMetadata(session.id, metadata);
+      this.nativeHistory.capture(this.persistence.get(session.id), metadata.transcriptPath, session.archiveProfileRoot);
       this.archive.hook(session, 'resume-metadata', {}, metadata);
     });
     try {
@@ -1662,6 +1668,7 @@ class HeadlessServer {
       if (resumeMetadata) {
         session.recordResumeMetadata(resumeMetadata);
         this.persistence.recordResumeMetadata(session.id, resumeMetadata);
+        this.nativeHistory.capture(this.persistence.get(session.id), resumeMetadata.transcriptPath, session.archiveProfileRoot);
       }
       res.writeHead(204).end();
     } catch {
@@ -2051,6 +2058,8 @@ class HeadlessServer {
         const closed = sessions.map((session) => session.waitForClose?.() || Promise.resolve());
         for (const session of sessions) session.close();
         await Promise.all([...closed, requestsClosed]);
+        await this.nativeSeed;
+        await Promise.all([...this.nativeHistory.pending.values()].map(state => state.done));
         await this.archive.close();
         await this.pluginManager.close();
         this.saveState('shutdown');

@@ -73,7 +73,11 @@ export function backupControls(beforeTransfer) {
       link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
       const missing = Number(response.headers.get("X-CliDeck-Missing-Transcripts"));
-      if (missing) toast.warn({ title: "Backup downloaded", body: "Claude or Codex conversation files missing on this computer: " + missing + ". Restore lists the affected sessions.", duration: 0 });
+      const recovered = Number(response.headers.get("X-CliDeck-Message-Recoveries"));
+      const coverage = [];
+      if (recovered) coverage.push(recovered + " Claude session(s) can continue from saved messages.");
+      if (missing) coverage.push(missing + " session(s) have no native conversation available.");
+      if (coverage.length) toast.warn({ title: "Backup downloaded", body: coverage.join(" "), duration: 0 });
     } catch (error) { toast.error({ title: "Backup failed", body: error.message }); }
     finally { transferBusy = false; backup.disabled = false; backup.textContent = "Backup"; }
   });

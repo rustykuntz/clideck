@@ -15,12 +15,12 @@ added stopped, ready to resume when you choose. Selected settings are applied;
 saved prompts, custom commands and custom themes are merged by ID, keeping unrelated
 entries. Older session-only CliDeck backups can also be restored here.
 
-For a move to another computer, use CliDeck 2.8.1 or newer on both machines.
+For a move to another computer, use CliDeck 2.8.2 or newer on both machines.
 Make a fresh backup on the old machine. The ZIP includes the available native
-Codex conversation files for the saved Codex sessions. Restore the ZIP on the
+conversation files for every saved Claude Code and Codex session it can find. Restore the ZIP on the
 new machine and select those sessions, even if you already restored them from
-an older JSON backup. Restore adds missing conversations to the local Codex
-profile and preserves existing files. The preview lists any Codex conversations
+an older JSON backup. Restore adds missing conversations to the corresponding local agent
+profile and preserves existing files. The preview lists any Claude or Codex conversations
 that were unavailable on the source machine.
 
 Project files, terminal scrollback and viewer files require a separate transfer.

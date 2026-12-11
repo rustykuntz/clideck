@@ -251,7 +251,7 @@ function renderGeneral() {
   const backupRow = h("div", "set-row backup-row");
   const backupLabel = h("div", "set-row-lbl");
   backupLabel.append(h("div", "set-row-t", "Workspace backup"),
-    h("div", "set-row-s", "Settings, projects, sessions and available Codex conversations. Project files and other agents’ native history stay on this computer."));
+    h("div", "set-row-s", "Settings, projects, sessions and available Claude and Codex conversations. Project files and other agents’ native history stay on this computer."));
   backupRow.append(backupLabel, backupControls(prepareBackup));
   data.append(backupRow);
   els.body.append(data);

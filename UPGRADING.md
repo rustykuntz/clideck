@@ -7,11 +7,11 @@ Updating npm does not replace a process that is already running.
 Requires Node.js 22.12 or newer. The default address is **http://127.0.0.1:4000**.
 `--port` takes precedence over `CLIDECK_PORT`, then `PORT`, then the default.
 
-## Moving Codex sessions in 2.8.1
+## Moving Claude Code and Codex sessions in 2.8.2
 
 Update and restart CliDeck on both computers. Make a new backup on the old one,
-restore its ZIP on the new one, and select the Codex sessions you want to resume.
-If you already restored a JSON backup, select the same sessions again to add their
+restore its ZIP on the new one, and select the Claude and Codex sessions you want to resume.
+If you already restored a JSON backup or an earlier ZIP, select the same sessions again to add their
 missing conversations. Transfer your project folders separately.
 
 ## Plugins and phone messaging in 2.7.0

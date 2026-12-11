@@ -73,7 +73,7 @@ export function backupControls(beforeTransfer) {
       link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
       const missing = Number(response.headers.get("X-CliDeck-Missing-Transcripts"));
-      if (missing) toast.warn({ title: "Backup downloaded", body: "Codex conversation files missing on this computer: " + missing + ". Restore lists the affected sessions.", duration: 0 });
+      if (missing) toast.warn({ title: "Backup downloaded", body: "Claude or Codex conversation files missing on this computer: " + missing + ". Restore lists the affected sessions.", duration: 0 });
     } catch (error) { toast.error({ title: "Backup failed", body: error.message }); }
     finally { transferBusy = false; backup.disabled = false; backup.textContent = "Backup"; }
   });
@@ -98,7 +98,7 @@ export async function openRestore(file, beforeTransfer = async () => {}, opener 
   const closeButton = button("×", "fp-x", closeRestore); closeButton.setAttribute("aria-label", "Close restore");
   head.append(title, closeButton);
   const info = label(file.name, "restore-file");
-  const note = label("Choose what to restore. ZIP backups can include Codex conversations. Older JSON backups contain session references.", "restore-note");
+  const note = label("Choose what to restore. ZIP backups can include Claude and Codex conversations. Older JSON backups contain session references.", "restore-note");
   const body = h("div", "restore-body"); body.append(label("Reading backup…", "restore-status"));
   const error = label("", "restore-error"); error.hidden = true; error.setAttribute("role", "alert");
   const foot = h("div", "fp-foot");

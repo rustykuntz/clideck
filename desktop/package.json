@@ -1,6 +1,6 @@
 {
   "name": "clideck-desktop",
-  "version": "2.8.1",
+  "version": "2.8.2",
   "private": true,
   "description": "CliDeck desktop client and independently running local engine",
   "author": "Or Kuntzman",

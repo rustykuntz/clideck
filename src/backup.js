@@ -205,8 +205,7 @@ function previewBackup(server, input) {
   };
 }
 
-function restoreBackup(server, input, selection) {
-  const backup = parseBackup(input);
+function validateSelection(backup, selection) {
   requireValid(object(selection), 'Choose what to restore.');
   for (const key of ['settings', 'projects', 'sessions']) {
     requireValid(Array.isArray(selection[key]) && selection[key].every((v) => text(v, 100)));
@@ -214,6 +213,11 @@ function restoreBackup(server, input, selection) {
     requireValid(selection[key].every((v) => available.includes(v)), 'Selection is not in this backup.');
   }
   requireValid(Object.values(selection).some((v) => Array.isArray(v) && v.length), 'Choose what to restore.');
+}
+
+function restoreBackup(server, input, selection) {
+  const backup = parseBackup(input);
+  validateSelection(backup, selection);
   const before = server.configStore.get();
   const config = copy(before);
   const browser = {};
@@ -270,4 +274,4 @@ function restoreBackup(server, input, selection) {
   };
 }
 
-module.exports = { MAX_BACKUP_BYTES, createBackup, parseBackup, previewBackup, restoreBackup };
+module.exports = { MAX_BACKUP_BYTES, createBackup, parseBackup, previewBackup, restoreBackup, validateSelection };

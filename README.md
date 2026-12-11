@@ -14,6 +14,8 @@ for you to review as they go.
 
 ## What’s new in 2.8
 
+* Move Codex conversations to another computer. Back up on the old machine, restore on the new one and resume the same conversation. Both machines need CliDeck 2.8.1 or newer.
+
 * Install a missing CLI agent from New Session or Settings, or copy its install command.
 * Follow team decisions and blockers in Project Pulse. See what each working agent is doing with `clideck agents`.
 * Start Antigravity CLI sessions and include Pi’s native transcripts in session archives.

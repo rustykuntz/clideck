@@ -59,6 +59,7 @@ const { createCustomCommandProvider, parseCommand, augmentedPath } = require('./
 const { PluginManager } = require('./plugin-manager');
 const { createAgentSessionGuide } = require('./agent-session-guide');
 const { PluginHttp } = require('./plugin-http');
+const { exportWorkspace, readWorkspace } = require('./portable-backup');
 const { MAX_BACKUP_BYTES, createBackup, previewBackup, restoreBackup } = require('./backup');
 
 const HOOK_ROUTE_RE = /^\/hooks\/([^/]+)\/(start|stop|idle|session-start|session-end|menu|context)$/;
@@ -1544,33 +1545,39 @@ class HeadlessServer {
         sendJson(res, 403, { error: 'local_only' });
         return;
       }
-      if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) {
-        sendJson(res, 415, { error: 'Send a JSON backup.' });
+      const exporting = pathname === '/api/session/backup';
+      const preview = pathname.endsWith('/preview');
+      const zip = !exporting && /^multipart\/form-data;/i.test(req.headers['content-type'] || '');
+      if (!zip && !/^application\/json\b/i.test(req.headers['content-type'] || '')) {
+        sendJson(res, 415, { error: 'Send a CliDeck backup.' });
         return;
       }
+      const applying = !exporting && !preview;
+      if (applying && this.restoringBackup) { sendJson(res, 409, { error: 'A restore is already in progress.' }); return; }
+      if (applying) this.restoringBackup = true;
       try {
-        const body = await readJson(req, MAX_BACKUP_BYTES + 64 * 1024);
-        if (pathname === '/api/session/backup') {
+        const body = zip ? null : await readJson(req, MAX_BACKUP_BYTES + 64 * 1024);
+        if (exporting) {
           const backup = createBackup(this, body.browser);
-          res.setHeader('Content-Disposition', `attachment; filename="clideck-backup-${backup.createdAt.replace(/[:.]/g, '-')}.json"`);
-          sendJson(res, 200, backup);
-        } else if (pathname.endsWith('/preview')) {
-          sendJson(res, 200, previewBackup(this, body.backup));
+          if (req.headers.accept === 'application/zip') await exportWorkspace(this, backup, res);
+          else {
+            res.setHeader('Content-Disposition', `attachment; filename="clideck-backup-${backup.createdAt.replace(/[:.]/g, '-')}.json"`);
+            sendJson(res, 200, backup);
+          }
         } else {
-          if (this.restoringBackup) { sendJson(res, 409, { error: 'A restore is already in progress.' }); return; }
-          this.restoringBackup = true;
-          try {
-            const result = restoreBackup(this, body.backup, body.selection);
-            if (body.selection.settings.includes('plugins')) {
-              try { await this.pluginManager.applySavedSettings(); }
-              catch { result.warnings.push('Plugin settings were saved. Restart CliDeck to apply them.'); }
-            }
-            sendJson(res, 200, result);
-          } finally { this.restoringBackup = false; }
+          const result = zip ? await readWorkspace(this, req, preview)
+            : preview ? previewBackup(this, body.backup) : restoreBackup(this, body.backup, body.selection);
+          if (applying && (zip ? result.applyPlugins : body.selection.settings.includes('plugins'))) {
+            try { await this.pluginManager.applySavedSettings(); }
+            catch { result.warnings.push('Plugin settings were saved. Restart CliDeck to apply them.'); }
+          }
+          delete result.applyPlugins;
+          sendJson(res, 200, result);
         }
       } catch (error) {
-        sendJson(res, 400, { error: error instanceof SyntaxError ? 'This file is not valid JSON.' : error.message });
-      }
+        if (res.headersSent) res.destroy();
+        else sendJson(res, 400, { error: error instanceof SyntaxError ? 'This file is not valid backup JSON.' : error.message });
+      } finally { if (applying) this.restoringBackup = false; }
       return;
     }
     if (req.method === 'GET' && pathname === '/api/session/backup') {

@@ -1,6 +1,6 @@
 # Backup and restore
 
-Open **Settings → General → Backup & restore**. **Backup** downloads one dated JSON
+Open **Settings → General → Backup & restore**. **Backup** downloads one dated ZIP
 file with your settings, projects and session definitions, including stopped sessions.
 It also includes this browser's appearance preferences, Ctrl+V paste setting and
 recent picker choices. The Ctrl+V setting is restored with **Behavior**.
@@ -15,10 +15,18 @@ added stopped, ready to resume when you choose. Selected settings are applied;
 saved prompts, custom commands and custom themes are merged by ID, keeping unrelated
 entries. Older session-only CliDeck backups can also be restored here.
 
-The file contains configuration and native resume references. It does not copy
-project files, agent conversations, terminal scrollback or viewer files. Working
-directories stay as saved; moving to another machine still requires those folders
-and the providers' own history to continue existing conversations. Plugins must
+For a move to another computer, use CliDeck 2.8.1 or newer on both machines.
+Make a fresh backup on the old machine. The ZIP includes the available native
+Codex conversation files for the saved Codex sessions. Restore the ZIP on the
+new machine and select those sessions, even if you already restored them from
+an older JSON backup. Restore adds missing conversations to the local Codex
+profile and preserves existing files. The preview lists any Codex conversations
+that were unavailable on the source machine.
+
+Project files, terminal scrollback and viewer files require a separate transfer.
+Working directories stay as saved. Other providers still need their own native
+history to resume. Older JSON backups remain readable and carry session
+references only. Plugins must
 already be installed. Plugin secrets and provider login files are not included;
 custom commands and their environment values are, so keep the backup private.
 Browser notification and microphone permissions remain under the browser's control.

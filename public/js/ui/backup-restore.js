@@ -44,8 +44,10 @@ export function savedConfigBarrier() {
   });
 }
 
-async function post(path, body) {
-  const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+async function post(path, body, accept = "application/json") {
+  const form = body instanceof FormData;
+  const response = await fetch(path, { method: "POST", headers: form ? {} : { "Content-Type": "application/json", Accept: accept },
+    body: form ? body : JSON.stringify(body) });
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
     throw new Error(typeof detail.error === "string" ? detail.error : "The engine answered " + response.status + ".");
@@ -57,19 +59,21 @@ export function backupControls(beforeTransfer) {
   const controls = h("div", "backup-actions");
   const backup = h("button", "set-action", "Backup"); backup.type = "button";
   const restore = h("button", "set-action", "Restore"); restore.type = "button";
-  const file = h("input"); file.type = "file"; file.accept = ".json,application/json"; file.hidden = true;
+  const file = h("input"); file.type = "file"; file.accept = ".zip,.json,application/zip,application/json"; file.hidden = true;
   file.setAttribute("aria-label", "Choose a backup file");
   backup.addEventListener("click", async () => {
     if (transferBusy) return;
     transferBusy = true; backup.disabled = true; backup.textContent = "Backing up…";
     try {
       await beforeTransfer(); await savedConfigBarrier();
-      const response = await post("/api/session/backup", { browser: collectBrowserPrefs() });
+      const response = await post("/api/session/backup", { browser: collectBrowserPrefs() }, "application/zip");
       const blob = await response.blob();
       const name = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") || "")?.[1] || "clideck-backup.json";
       const url = URL.createObjectURL(blob), link = h("a");
       link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
+      const missing = Number(response.headers.get("X-CliDeck-Missing-Transcripts"));
+      if (missing) toast.warn({ title: "Backup downloaded", body: "Codex conversation files missing on this computer: " + missing + ". Restore lists the affected sessions.", duration: 0 });
     } catch (error) { toast.error({ title: "Backup failed", body: error.message }); }
     finally { transferBusy = false; backup.disabled = false; backup.textContent = "Backup"; }
   });
@@ -94,7 +98,7 @@ export async function openRestore(file, beforeTransfer = async () => {}, opener 
   const closeButton = button("×", "fp-x", closeRestore); closeButton.setAttribute("aria-label", "Close restore");
   head.append(title, closeButton);
   const info = label(file.name, "restore-file");
-  const note = label("Choose what to restore. Project files and native agent conversations are not included.", "restore-note");
+  const note = label("Choose what to restore. ZIP backups can include Codex conversations. Older JSON backups contain session references.", "restore-note");
   const body = h("div", "restore-body"); body.append(label("Reading backup…", "restore-status"));
   const error = label("", "restore-error"); error.hidden = true; error.setAttribute("role", "alert");
   const foot = h("div", "fp-foot");
@@ -111,9 +115,10 @@ export async function openRestore(file, beforeTransfer = async () => {}, opener 
   requestAnimationFrame(() => { if (active === state) overlay.classList.add("show"); });
   cancel.focus();
   try {
-    if (file.size > 8 * 1024 * 1024) throw new Error("Backup is too large (maximum 8 MB).");
-    const backup = JSON.parse(await file.text());
-    const preview = await (await post("/api/session/restore/preview", { backup })).json();
+    const zip = /\.zip$/i.test(file.name) || file.type === "application/zip";
+    if (!zip && file.size > 8 * 1024 * 1024) throw new Error("JSON backup is too large (maximum 8 MB).");
+    const backup = zip ? file : JSON.parse(await file.text());
+    const preview = await (await post("/api/session/restore/preview", restoreBody(backup))).json();
     if (active !== state) return;
     state.backup = backup;
     const date = new Date(preview.createdAt);
@@ -181,6 +186,13 @@ function paintSelection(state) {
   state.count.textContent = n + " selected"; state.submit.disabled = !n || state.busy;
 }
 function showError(state, message) { state.error.textContent = message; state.error.hidden = false; }
+function restoreBody(backup, selection) {
+  if (!(backup instanceof Blob)) return { backup, selection };
+  const form = new FormData();
+  form.append("backup", backup);
+  if (selection) form.append("selection", JSON.stringify(selection));
+  return form;
+}
 async function restoreSelected() {
   const state = active;
   if (!state || state.busy || state.submit.disabled) return;
@@ -190,7 +202,7 @@ async function restoreSelected() {
   try {
     await state.beforeTransfer(); await savedConfigBarrier();
     const selected = selection(state);
-    const result = await (await post("/api/session/restore", { backup: state.backup, selection: selected })).json();
+    const result = await (await post("/api/session/restore", restoreBody(state.backup, selected))).json();
     // The server has committed. Do not leave an enabled Restore button if local preference writes fail.
     state.committed = true;
     applyBrowserPrefs(result.browser, selected.settings);

@@ -12,6 +12,7 @@ const yazl = require('yazl');
 const yauzl = require('yauzl');
 const { MAX_BACKUP_BYTES, parseBackup, previewBackup, restoreBackup, validateSelection } = require('./backup');
 
+const { getProvider } = require('./providers');
 const { nativeFile, nativeKey, portable, findNativeFiles, profile, retainedFile, recoveryBucket } = require('./native-history');
 const { createInterface } = require('node:readline');
 
@@ -53,7 +54,10 @@ async function exportWorkspace(server, manifest, response) {
   await server.nativeSeed;
   const found = await findNativeFiles(server, manifest.sessions);
   const histories = new Set();
+  const providerCounts = new Map();
   for (const session of manifest.sessions) {
+    const group = getProvider(session.provider) ? session.provider : 'other';
+    providerCounts.set(group, (providerCounts.get(group) || 0) + 1);
     const filename = server.transcriptStore.path(session.id);
     const stat = filename && await fsp.lstat(filename).catch(error => { if (error.code !== 'ENOENT') throw error; });
     if (stat?.isFile() && stat.size) {
@@ -87,6 +91,7 @@ async function exportWorkspace(server, manifest, response) {
   }
   response.setHeader('Content-Type', 'application/zip');
   response.setHeader('Content-Disposition', 'attachment; filename="clideck-backup-' + manifest.createdAt.replace(/[:.]/g, '-') + '.zip"');
+  response.setHeader('X-CliDeck-Session-Counts', JSON.stringify(Object.fromEntries(providerCounts)));
   response.setHeader('X-CliDeck-Missing-Transcripts', String(missing.length - recovered.length));
   response.setHeader('X-CliDeck-Message-Recoveries', String(recovered.length));
   const sent = pipeline(zip.outputStream, response);

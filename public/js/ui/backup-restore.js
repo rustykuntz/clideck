@@ -2,6 +2,7 @@
 import { h } from "../util.js";
 import { store } from "../store.js";
 import { send } from "../ws.js";
+import { providerOf } from "../providers-ui.js";
 import { toast } from "./toast.js";
 
 const KEYS = { "clideck.ctrlVPaste": "behavior", "clideck.theme": "appearance", "clideck.sidebarW": "appearance", "clideck.collapsed": "appearance", "clideck.mru-provider": "agents" };
@@ -74,10 +75,21 @@ export function backupControls(beforeTransfer) {
       setTimeout(() => URL.revokeObjectURL(url), 10000);
       const missing = Number(response.headers.get("X-CliDeck-Missing-Transcripts"));
       const recovered = Number(response.headers.get("X-CliDeck-Message-Recoveries"));
-      const coverage = [];
-      if (recovered) coverage.push(recovered + " Claude session(s) can continue from saved messages.");
-      if (missing) coverage.push(missing + " session(s) have no native conversation available.");
-      if (coverage.length) toast.warn({ title: "Backup downloaded", body: coverage.join(" "), duration: 0 });
+      const counts = JSON.parse(response.headers.get("X-CliDeck-Session-Counts") || "null");
+      const details = [];
+      if (counts) {
+        const groups = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+        const total = groups.reduce((sum, [, count]) => sum + count, 0);
+        const breakdown = groups.map(([id, count]) => count + " " + (id === "other" ? "other" : providerOf(id).label));
+        details.push(total + (total === 1 ? " session included" : " sessions included")
+          + (total ? " (" + breakdown.join(", ") + ")." : "."));
+      }
+      if (recovered) details.push(recovered + (recovered === 1 ? " conversation can" : " conversations can") + " continue from saved messages.");
+      if (missing) details.push("Original conversation history unavailable for " + missing + (missing === 1 ? " session." : " sessions."));
+      if (recovered || missing) details.push("Restore lists the affected sessions.");
+      const notice = { title: "Backup downloaded", body: details.join(" ") };
+      if (recovered || missing) toast.warn({ ...notice, duration: 0 });
+      else toast.success(notice);
     } catch (error) { toast.error({ title: "Backup failed", body: error.message }); }
     finally { transferBusy = false; backup.disabled = false; backup.textContent = "Backup"; }
   });

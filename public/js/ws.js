@@ -1,5 +1,6 @@
 // WebSocket transport. Connects back to whatever host:port served the page
 // (4100, or a side port like 4123), so it works wherever the engine runs.
+import { providerOf } from "./providers-ui.js";
 import { store } from "./store.js";
 import { resolvedTheme } from "./theme.js";
 import { toast } from "./ui/toast.js";
@@ -153,6 +154,12 @@ export function resolveContentPaths(sessionId, paths) { send({ type: "content.re
 
 export function requestConfig() { send({ type: "config.get" }); }   // engine replies {type:'config'}
 
+export function installProvider(id, label) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return toast.error({ title: "Reconnect to install " + label });
+  toast.info({ id: "install-" + id, title: "Installing " + label + "…", duration: 0 });
+  send({ type: "provider.install", provider: id });
+}
+
 export function checkAvailability() { send({ type: "checkAvailability" }); }   // engine replies requester-only {type:'availability.result'}
 
 let pluginRequestSeq = 0;
@@ -248,6 +255,11 @@ export function connectWs() {
   };
   ws.onmessage = (m) => {
     let ev; try { ev = JSON.parse(m.data); } catch { return; }
+    if (ev.type === "provider.install.result") {
+      const label = providerOf(ev.provider).label;
+      toast[ev.success ? "success" : "error"]({ id: "install-" + ev.provider,
+        title: ev.success ? label + " is ready" : "Could not install " + label, body: ev.error || "" });
+    }
     store.applyEvent(ev);
   };
   ws.onclose = () => {

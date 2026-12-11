@@ -44,6 +44,7 @@ function normalizeAssets(value) {
       };
     } else if (raw.payload === true) {
       assets[id] = { id, kind, name, payload: true, ...(mime && { mime }) };
+      if (typeof raw.sourcePath === 'string' && isAbsolute(raw.sourcePath)) assets[id].sourcePath = raw.sourcePath;
     }
     if (assets[id] && raw.agentInitiated === true) assets[id].agentInitiated = true;
   }
@@ -79,6 +80,7 @@ function normalizeEntry(value) {
     lastActive: value.lastActive || value.createdAt || new Date().toISOString(),
     ...(value.lastFinal && { lastFinal: String(value.lastFinal) }),
     ...(Number(value.lastAgentAt) > 0 && { lastAgentAt: Number(value.lastAgentAt) }),
+    ...(Number(value.lastUserAt) > 0 && { lastUserAt: Number(value.lastUserAt) }),
     ...(value.resumeHandle && { resumeHandle: String(value.resumeHandle) }),
     ...(value.transcriptPath && { transcriptPath: String(value.transcriptPath) }),
     ...(value.commandId && { commandId: String(value.commandId) }),

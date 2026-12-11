@@ -1,6 +1,7 @@
 const { randomUUID } = require('crypto');
 const {
   createReadStream,
+  createWriteStream,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -9,6 +10,7 @@ const {
   rmSync,
   writeFileSync,
 } = require('fs');
+const { pipeline } = require('stream/promises');
 const { lstat, realpath, stat } = require('fs/promises');
 const { homedir } = require('os');
 const {
@@ -219,6 +221,25 @@ class ContentStore {
     return this.store(sessionId, { ...content, source: 'file', scope: 'user' });
   }
 
+  async addStream(sessionId, sourcePath, kind, stream) {
+    validateFilePath(sourcePath);
+    const name = basename(sourcePath);
+    const type = fileType(name, kind);
+    const contentId = this.createId();
+    const path = this.payloadPath(sessionId, contentId);
+    mkdirSync(join(this.assetsDir, sessionId), { recursive: true, mode: 0o700 });
+    try {
+      await pipeline(stream, createWriteStream(path, { flags: 'wx', mode: 0o600 }));
+      if (type.kind === 'csv' && (await stat(path)).size > MAX_OPEN_CONTENT_BYTES) {
+        throw new ContentError('too_large', 'CSV preview exceeds the 10MB limit.', 413);
+      }
+      return this.store(sessionId, { ...type, name, path, sourcePath, source: 'snapshot' }, true, contentId);
+    } catch (error) {
+      rmSync(path, { force: true });
+      throw error;
+    }
+  }
+
   async resolvePaths(cwd, candidates) {
     return Object.fromEntries(await Promise.all(
       candidates.slice(0, MAX_RESOLVE_PATHS).map(async (candidate) => {
@@ -321,7 +342,7 @@ class ContentStore {
     });
   }
 
-  store(sessionId, content, persistent = true) {
+  store(sessionId, content, persistent = true, contentId = this.createId()) {
     const sessionKey = String(sessionId);
     let sessionEntries = this.sessions.get(sessionKey);
     if (!sessionEntries) {
@@ -344,7 +365,6 @@ class ContentStore {
         409,
       );
     }
-    const contentId = this.createId();
     const entry = {
       ...content,
       sessionId: sessionKey,
@@ -375,6 +395,7 @@ class ContentStore {
       url: `/content/${contentId}`,
       ...(content.agentInitiated === true && { reportErrors: true }),
       ...(content.source === 'file' && { sourcePath: content.path }),
+      ...(content.source === 'snapshot' && { sourcePath: content.sourcePath }),
       ...(replaces && { replaces }),
     };
   }
@@ -412,6 +433,7 @@ class ContentStore {
           path: content.path,
           ...(content.scope === 'user' && { scope: 'user' }),
         } : { payload: true }),
+        ...(content.source === 'snapshot' && { sourcePath: content.sourcePath }),
       };
     }
     return assets;
@@ -429,7 +451,7 @@ class ContentStore {
     const sessionNames = this.names.get(sessionKey);
     if (sessionNames?.get(content.name) === id) sessionNames.delete(content.name);
     if (!sessionNames?.size) this.names.delete(sessionKey);
-    if (content.source === 'payload') {
+    if (content.source !== 'file') {
       const path = this.payloadPath(sessionKey, id);
       if (path) rmSync(path, { force: true });
     }
@@ -470,6 +492,10 @@ class ContentStore {
             source: 'file',
             ...(asset.scope === 'user' ? { scope: 'user' } : { cwd }),
           };
+        } else if (asset.payload && asset.sourcePath) {
+          const path = this.payloadPath(String(sessionId), contentId);
+          if (!path || !lstatSync(path).isFile()) continue;
+          content = { ...fileType(asset.name, asset.kind), name: asset.name, sourcePath: asset.sourcePath, path, source: 'snapshot' };
         } else {
           const type = PAYLOAD_TYPES.get(requestedKind(asset.kind))
             || (PLUGIN_KIND_RE.test(asset.kind) && MIME_RE.test(String(asset.mime || ''))
@@ -550,10 +576,12 @@ async function serveContent(req, res, content) {
   if (!data) {
     let info;
     try {
-      const resolved = content.scope === 'user'
-        ? await resolveFilePath(content.path, content.kind)
-        : await resolveContentPath(content.cwd, content.path, content.kind);
-      served = { ...content, path: resolved.path, mime: resolved.mime };
+      if (content.source === 'file') {
+        const resolved = content.scope === 'user'
+          ? await resolveFilePath(content.path, content.kind)
+          : await resolveContentPath(content.cwd, content.path, content.kind);
+        served = { ...content, path: resolved.path, mime: resolved.mime };
+      }
       info = await lstat(served.path);
     } catch {
       res.writeHead(404).end();
@@ -611,5 +639,6 @@ module.exports = {
   MAX_OPEN_CONTENT_BYTES,
   MAX_RESOLVE_PATHS,
   MAX_SESSION_ASSETS,
+  resolveFilePath,
   serveContent,
 };

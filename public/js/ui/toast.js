@@ -4,7 +4,8 @@
 // swaps a card in place; title, markdown-lite body, and custom iconHtml. Lazy container; each call
 // returns a { dismiss } handle. Beats v1's flat 0.3s fade+slide with a slide+scale entrance, a tinted
 // icon chip, a hover-pausable countdown bar, and a smooth height-collapse on exit so the stack reflows.
-import { esc } from "../util.js";
+import { actionIcon } from "./action-icon.js";
+import { copyText, esc } from "../util.js";
 
 const DEFAULT_MS = 3000;
 const TYPES = new Set(["info", "success", "warn", "error"]);
@@ -87,6 +88,19 @@ function showToast(opts = {}) {
   const col = mk("div", "toast-c");
   if (opts.title) { const t = mk("div", "toast-t"); t.textContent = opts.title; col.appendChild(t); }
   col.appendChild(mk("div", "toast-b", renderBody(opts)));
+  if (opts.command) {
+    const row = mk("div", "toast-command");
+    const command = mk("code"); command.textContent = opts.command;
+    const copy = mk("button", "install-copy"); copy.type = "button";
+    copy.title = "Copy install command"; copy.setAttribute("aria-label", copy.title);
+    copy.appendChild(actionIcon("copy"));
+    copy.addEventListener("click", async () => {
+      const copied = await copyText(opts.command);
+      toast[copied ? "success" : "info"]({ id: "copy-install",
+        body: copied ? "Install command copied" : "Select the command and copy it manually." });
+    });
+    row.append(command, copy); col.appendChild(row);
+  }
   if (opts.action && typeof opts.action.onClick === "function") {
     const action = mk("button", "toast-act toast-primary"); action.type = "button"; action.textContent = opts.action.label;
     action.addEventListener("click", () => { if (action.disabled) return; action.disabled = true; opts.action.onClick(); dismiss(); });

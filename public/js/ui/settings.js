@@ -1,3 +1,4 @@
+import { providerInstallButton } from "./provider-install.js";
 import { updateControls } from "./updates.js";
 // The Settings surface (§M) — a full-screen overlay opened from the sidebar-footer gear. A left category nav
 // (General / CLI Agents / Notifications / Appearance) + a content pane + a version footer. Built structurally
@@ -277,7 +278,7 @@ const ABOUT_NOTES_MAX = 500;
 const NOTES_MAX_H = 178;            // ~8 lines of the box's own type — past that it scrolls rather than pushing the pane around
 // Agents with no channel to receive a profile at startup. Naming them is not pedantry: a user who fills this
 // in and then watches a shell ignore it concludes the whole feature is broken.
-const ABOUT_NO_CHANNEL = new Set(["shell", "antigravity"]);
+const ABOUT_NO_CHANNEL = new Set(["shell"]);
 // Fields the user has TOUCHED while Settings has been open, by key. A config echo (their own debounced save
 // coming back, or another tab's edit) and a category round-trip both rebuild this pane from the store — and
 // would type over them. The draft wins until Settings closes; untouched fields still repaint from the store.
@@ -442,7 +443,7 @@ function renderAgents() {
     meta.append(h("div", "set-agent-name", esc(p.label)));
     const cmd = (AGENT_PRESETS[p.id] || {}).command || p.id;
     meta.append(h("div", "set-agent-sub mono", esc(cmd)));
-    const actions = h("div", "set-agent-actions"); actions.appendChild(healthChip(health));
+    const actions = h("div", "set-agent-actions"); actions.appendChild(healthChip(health, p));
     const visibility = h("div", "set-agent-toggle"); visibility.appendChild(h("span", null, "Show in New Session"));
     const toggle = switchEl(!hidden.has(p.id), (shown) => setProviderShown(p.id, shown));
     toggle.setAttribute("aria-label", "Show " + p.label + " in New Session");
@@ -527,25 +528,19 @@ function providerArgsPanel() {
   shell.append(button, body); paint(); return shell;
 }
 
-function healthChip(health) {
+function healthChip(health, provider) {
   if (health.state === "ok") { const c = h("div", "set-chip ok"); c.textContent = health.version ? "✓ " + trimVer(health.version) : "✓ ready"; return c; }
-  if (health.state === "missing") { const w = h("div", "set-chip-wrap"); w.append(h("div", "set-chip miss", "not installed"), installBtn("Add", health.installCmd)); return w; }
-  if (health.state === "outdated") { const w = h("div", "set-chip-wrap"); w.append(h("div", "set-chip old", "update — need " + health.minVersion + "+"), installBtn("Update", health.installCmd)); return w; }
+  if (health.state === "missing" || health.state === "outdated") {
+    const missing = health.state === "missing";
+    const wrap = h("div", "set-chip-wrap");
+    wrap.append(h("div", "set-chip " + (missing ? "miss" : "old"),
+      missing ? "not installed" : "update — need " + health.minVersion + "+"),
+      providerInstallButton(provider, health, "set-install"));
+    return wrap;
+  }
   return h("div", "set-chip unknown", "checking…");
 }
 function trimVer(s) { const m = String(s).match(/\d+\.\d+\.\d+/); return m ? m[0] : String(s).slice(0, 24); }
-function installBtn(label, installCmd) {
-  const b = h("button", "set-install", label); b.type = "button"; b.disabled = !installCmd;
-  if (installCmd) b.title = installCmd;
-  b.addEventListener("click", () => showInstall(label, installCmd));
-  return b;
-}
-function showInstall(label, installCmd) {
-  if (!installCmd) return;
-  // relies on the toast module lazily; import at call to avoid a cycle
-  import("./toast.js").then(({ toast }) => toast.info({ id: "install", title: label + " agent", body: "Run this to install:\n\n`" + installCmd + "`", markdown: true, duration: 0 }));
-}
-
 function agentCard(c, i, avail) {
   const card = h("div", "set-card");
   const head = h("div", "set-card-head");
@@ -610,7 +605,7 @@ function delBtn(i, slot) {
 // icon menu — the 6 provider marks + a terminal glyph
 function renderIconMark(iconBtn, icon) {
   iconBtn.replaceChildren();
-  if (icon && PROVIDER_LIST.some((x) => x.id === icon)) iconBtn.appendChild(providerOf(icon).mark());
+  if (icon && providerOf(icon).id === icon) iconBtn.appendChild(providerOf(icon).mark());
   else iconBtn.innerHTML = TERMINAL;
 }
 // icon picker — a menu.js popover (13c) hosting the 4-column icon grid, so it shares Escape / outside-click /

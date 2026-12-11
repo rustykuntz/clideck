@@ -1,5 +1,6 @@
 const { sameSessionScope, sessionAddress } = require('./project-scope');
 const { getProvider } = require('./providers');
+const { taskPreview } = require('./task-preview');
 
 function resolveLiveCaller(entries, sessions, callerSessionId) {
   const id = String(callerSessionId || '').trim();
@@ -20,6 +21,7 @@ function listSessionAgents(entries, sessions, coordinator, caller, projects = []
     const session = sessions.get(entry.id);
     const live = Boolean(session && !session.closed);
     const working = live && Boolean(isSessionWorking(session, coordinator));
+    const currentTask = working && session.turnOpen && session.currentTask;
     const lastActive = typeof entry.lastActive === 'string' && Number.isFinite(Date.parse(entry.lastActive))
       ? new Date(entry.lastActive).toISOString() : null;
     return [{
@@ -36,7 +38,8 @@ function listSessionAgents(entries, sessions, coordinator, caller, projects = []
       supportsAsk: getProvider(entry.provider)?.supportsAsk === true,
       // This is recorded activity, not an inferred time of shutdown. Older entries may have no valid stamp.
       lastActive,
-      lastPreview: String((live && session.latestUpdate) || entry.lastFinal || '').trim().slice(0, 200),
+      ...(currentTask && { previewIsCurrentTask: true }),
+      lastPreview: taskPreview(working ? currentTask : (live && session.latestUpdate) || entry.lastFinal),
       address: sessionAddress(entry, projects),
       caller: entry.id === caller.entry.id,
     }];

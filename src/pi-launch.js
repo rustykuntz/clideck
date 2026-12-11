@@ -1,8 +1,28 @@
-const { mkdtempSync, rmSync, writeFileSync } = require('fs');
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('fs');
 const { tmpdir } = require('os');
-const { join } = require('path');
+const { join, resolve } = require('path');
+const { pathToFileURL } = require('url');
+
+function piSessionsDirectory(env, home, cwd, args) {
+  const option = name => {
+    const index = args.lastIndexOf(name);
+    return index < 0 ? undefined : args[index + 1];
+  };
+  const absolute = path => resolve(cwd, path.replace(/^~(?=$|[\\/])/, () => home));
+  const explicit = option('--session-dir') || env.PI_CODING_AGENT_SESSION_DIR;
+  if (explicit) return absolute(explicit);
+  const agent = absolute(option('--agent-dir') || env.PI_CODING_AGENT_DIR || join(home, '.pi', 'agent'));
+  for (const directory of [join(cwd, '.pi'), agent]) {
+    try {
+      const { sessionDir } = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
+      if (typeof sessionDir === 'string' && sessionDir) return absolute(sessionDir);
+    } catch { /* Pi falls back when settings are absent or unreadable. */ }
+  }
+  return join(agent, 'sessions');
+}
 
 const EXTENSION_SOURCE = `
+import { taskPreview } from ${JSON.stringify(pathToFileURL(require.resolve('./task-preview')).href)};
 const env = globalThis.process?.env || {};
 const endpoint = (route) => new URL(\`/hooks/\${env.CLIDECK_NEXT_SESSION_ID}/\${route}\`, env.CLIDECK_URL || \`http://127.0.0.1:\${env.CLIDECK_NEXT_PORT}\`).href;
 
@@ -44,6 +64,8 @@ function finalText(messages = []) {
 }
 
 export default function (pi) {
+  let task = '';
+  pi.on('before_agent_start', (event) => { task = taskPreview(event.prompt); });
   pi.on('session_start', async (_event, ctx) => {
     await post('session-start', metadata(ctx));
     const usage = contextUsage(ctx);
@@ -51,7 +73,9 @@ export default function (pi) {
     await post('idle', metadata(ctx));
   });
   pi.on('agent_start', async (_event, ctx) => {
-    await post('start', metadata(ctx));
+    const prompt = task;
+    task = '';
+    await post('start', { ...metadata(ctx), prompt });
   });
   pi.on('message_end', async (_event, ctx) => {
     const usage = contextUsage(ctx);
@@ -91,4 +115,4 @@ function createPiLaunch({
   };
 }
 
-module.exports = { createPiLaunch };
+module.exports = { createPiLaunch, piSessionsDirectory };

@@ -4,9 +4,11 @@ const { join } = require('path');
 const { pathToFileURL } = require('url');
 
 const PLUGIN_SOURCE = `
+import { taskPreview } from ${JSON.stringify(pathToFileURL(require.resolve('./task-preview')).href)};
 const env = globalThis.process?.env || {};
 const endpoint = (route) => new URL(\`/hooks/\${env.CLIDECK_NEXT_SESSION_ID}/\${route}\`, env.CLIDECK_URL || \`http://127.0.0.1:\${env.CLIDECK_NEXT_PORT}\`).href;
 let primarySession = '';
+let pendingTask;
 let latestText = '';
 let currentModel = null;
 let providerClient = null;
@@ -35,7 +37,11 @@ async function contextWindow() {
 export const CliDeckNextBridge = async ({ client }) => {
   providerClient = client;
   await post('session-start');
-  return { event: async ({ event }) => {
+  return { 'chat.message': async ({ sessionID }, { parts }) => {
+    if (primarySession && sessionID !== primarySession) return;
+    const text = parts.find(part => part.type === 'text' && !part.synthetic)?.text;
+    pendingTask = { sessionID, prompt: taskPreview(text) };
+  }, event: async ({ event }) => {
     const properties = event?.properties || {};
     const sessionID = properties.sessionID || properties.info?.id || properties.part?.sessionID || '';
     if (!primarySession && sessionID && (
@@ -77,7 +83,9 @@ export const CliDeckNextBridge = async ({ client }) => {
       }
     }
     if (event.type === 'session.status' && properties.status?.type === 'busy') {
-      await post('start', { session_id: primarySession });
+      const prompt = pendingTask?.sessionID === primarySession ? pendingTask.prompt : '';
+      pendingTask = undefined;
+      await post('start', { session_id: primarySession, prompt });
     }
     if ((event.type === 'session.status' && properties.status?.type === 'idle')
       || event.type === 'session.idle') {

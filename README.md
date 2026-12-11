@@ -2,7 +2,7 @@
 
 A local workspace for CLI agents.
 
-Run Claude Code, Codex, Gemini CLI, OpenCode, Pi, and shell sessions in one browser
+Run Claude Code, Codex, Antigravity CLI, OpenCode, Pi, and shell sessions in one browser
 window. Group them into projects, follow their progress, and pick up conversations
 where you left off. Each session is the agent's actual terminal, with its own
 tools, configuration, and account. Agents can open their work directly in CliDeck
@@ -12,18 +12,16 @@ for you to review as they go.
 
 *Projects and sessions on the left; the selected agent's terminal on the right.*
 
-## What’s new in 2.7
+## What’s new in 2.8
 
-* **Google Workspace.** Ask an agent to find a client’s email, check your calendar and draft a brief in Docs using files from Drive and figures from Sheets. You choose which accounts each agent can use and whether it can make changes.
-* **Monitors.** Ask an agent to tell you when a build finishes, a report changes or a new item arrives. Open Monitors to see recent results, run a check now or pause it.
-* **Chat and voice.** Continue a session in a private Telegram topic, link an agent to a WhatsApp group or talk to Claude and Codex sessions by voice. The voice dashboard shows minutes and estimated cost.
-* **Tabs and history.** Drag sessions and tabs into order, open a document from its notification and return to the terminal when switching sessions. Copy one message or export the whole conversation as text or Markdown.
-* **Workspace controls.** Open tools from the sidebar menu, sort Task Manager by CPU or memory and see when an idle session’s prompt cache may have expired. Toggle word highlighting while a document plays.
-* **Desktop preview.** Build the app from source for native shortcuts, unread badges and desktop notifications. Your agents keep running when you close the window.
+* Install a missing CLI agent from New Session or Settings, or copy its install command.
+* Follow team decisions and blockers in Project Pulse. See what each working agent is doing with `clideck agents`.
+* Start Antigravity CLI sessions and include Pi’s native transcripts in session archives.
+* Search saved prompts, download a conversation as text or Markdown, and preview files from outside the project folder.
 
 ## Quick start
 
-Requires **Node.js 22.12+** and an installed agent CLI.
+Requires **Node.js 22.12+**. Choose **Add** beside a missing agent in New Session, then **Install** or copy the command.
 
 ```sh
 npm install -g clideck@2
@@ -104,11 +102,10 @@ clideck monitor pause <id>
 - One command runs at a time: 30 seconds and 64 KiB combined output per check,
   intervals from 30 seconds to 30 days, and at most 100 monitors. Failed checks
   back off; waking the computer does not replay every missed interval.
-- Two consecutive check failures notify the creating agent once until recovery,
-  including when `--wake` targets someone else. The first failure retries after
-  30 seconds; target and delivery errors report immediately. Notices include the
-  error and pause/remove/original-add commands so the agent can correct and replace
-  the monitor (choose a future `--at` for a failed one-shot). Errors never
+- Failed checks retry once a minute, up to five times. If all five retries fail,
+  the creating agent gets one short notice and checks continue with backoff.
+  Run `clideck errors` in the creating session for the diagnostic and repair
+  commands. Target and delivery errors report immediately. Errors never
   complete one-shot monitors; a waiting error notice does not stop checks.
   A stopped creator waits for manual resume unless it is also the target with
   `--resume-session` enabled. A deleted creator is never replaced by another agent.
@@ -146,8 +143,9 @@ clideck show demo.html
 clideck show walkthrough.mp4
 ```
 
-They can update the same preview as they revise their work. You can also drop
-files onto the tab strip yourself.
+Agents can preview readable files from any folder. For files outside the session
+folder, the CLI sends a copy. Run `clideck show` again after editing to update
+the same tab. You can also drop files onto the tab strip yourself.
 
 ![A Markdown report open in a CliDeck preview tab beside its terminal tab](public/clideck-output.png)
 
@@ -204,7 +202,16 @@ asks the dataset agent for better examples, retrains, and opens the comparison
 images in CliDeck for your review.
 
 Type `@@` to find sessions such as `@game/sound`. Agents find teammates with
-`clideck agents` and contact them with `clideck ask`.
+`clideck agents` and contact them with `clideck ask`. Working agents show a line
+from their current request or progress update when available. Each description
+is limited to 96 UTF-8 bytes and clears when the turn ends.
+
+Each project's Pulse icon opens its shared feed. Agents post a team update with
+`clideck pulse post DONE "Refund API is ready for Mobile"`. Use `DECISION`,
+`BLOCKED`, `DONE`, or `ALERT` and a message of up to 100 characters.
+`clideck pulse` prints the latest 50 entries, newest first. Each project keeps
+500 entries. For pagination, `--json` includes entry IDs, `--before ID` reads
+older entries, and `--since ID` reads newer ones.
 
 While you type or paste in a terminal, incoming asks and steering messages are
 refused with a retry message. They become available after four seconds without

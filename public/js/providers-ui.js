@@ -80,7 +80,7 @@ function piMark() {
 const DEFAULT_ID = "claude-code";
 const PROVIDERS = {
   "claude-code": { id: "claude-code", label: "Claude",   cls: "pv-claude-code", terms: "claude", mark: claudeMark },
-  "antigravity": { id: "antigravity", label: "Antigravity", cls: "pv-antigravity", terms: "antigravity agy", mark: antigravityMark },
+  "antigravity": { id: "antigravity", label: "Antigravity", cls: "pv-antigravity", terms: "antigravity agy google", mark: antigravityMark },
   "codex":       { id: "codex",       label: "Codex",    cls: "pv-codex",       terms: "codex",  mark: codexMark },
   "gemini":      { id: "gemini",      label: "Gemini",   cls: "pv-gemini",      terms: "gemini google", mark: geminiMark },
   "opencode":    { id: "opencode",    label: "OpenCode", cls: "pv-opencode",    terms: "opencode oc", mark: opencodeMark },
@@ -89,7 +89,7 @@ const PROVIDERS = {
 };
 
 // Ordered for the new-session picker — default first, AI agents grouped, plain shell last.
-export const PROVIDER_LIST = [PROVIDERS["claude-code"], PROVIDERS["antigravity"], PROVIDERS["codex"], PROVIDERS["gemini"], PROVIDERS["opencode"], PROVIDERS["pi"], PROVIDERS["shell"]];
+export const PROVIDER_LIST = [PROVIDERS["claude-code"], PROVIDERS["antigravity"], PROVIDERS["codex"], PROVIDERS["opencode"], PROVIDERS["pi"], PROVIDERS["shell"]];
 export const DEFAULT_PROVIDER = DEFAULT_ID;
 
 // Always resolves — a missing/unknown id falls back to claude-code (graceful vs a

@@ -77,6 +77,8 @@ let renameHandle = null;
 let replayWrites = 0;
 const clockFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const stampFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const HOUR = 3600000, DAY = 24 * HOUR;
+const replyAgeFormat = new Intl.RelativeTimeFormat("en");
 const tokenFormat = new Intl.NumberFormat();
 
 // Replay is a property of a WRITE, not of its bytes: OSC52 is valid live output but must have no clipboard
@@ -685,7 +687,7 @@ function updateHeader() {
   if (renaming) return;                 // don't clobber the inline name input mid-edit
   const s = store.active();
   const head = document.getElementById("term-head");
-  if (!s) { stopChipBounce(); const c = document.getElementById("th-chip"); if (c) c._sig = ""; head.classList.add("hidden"); return; }
+  if (!s) { clearTimeout(replyTimer); stopChipBounce(); const c = document.getElementById("th-chip"); if (c) c._sig = ""; head.classList.add("hidden"); return; }
   head.classList.remove("hidden");
   const p = sessionFace(s);   // §A: custom-command sessions show their command's icon/label
   const address = askAddress(s, store.projects);
@@ -763,58 +765,58 @@ function paintHeaderTelemetry(session) {
   const last = document.getElementById("th-last");
   if (!last) return;
   const at = session.lastAgentAt;
-  const cold = cacheCold(session);
-  clearTimeout(cacheTimer);
-  // Re-decide when the cache would expire, then once a minute while cold so the card's "ago" keeps up.
-  const ttl = cacheTtl(session.provider);
-  if (cold) cacheTimer = setTimeout(repaintCache, 60000);
-  else if (cacheWatched(session)) cacheTimer = setTimeout(repaintCache, Math.max(1000, at + ttl.ms - Date.now() + 250));
-  const sig = at + "|" + (cold ? relTime(at) + "|" + session.contextUsage.usedTokens : "");
+  clearTimeout(replyTimer);
+  last.hidden = !at;
+  if (!at) return;
+  const age = Date.now() - at;
+  const older = age >= 6 * HOUR;
+  const unit = age >= DAY ? DAY : HOUR;
+  const count = Math.floor(age / unit);
+  const ttl = CACHE_TTL[session.provider];
+  const watchCache = ttl && session.live !== false && !session.closed && session.status !== "working" && usage?.usedTokens > 0;
+  const cold = Boolean(watchCache && age >= ttl.ms);
+  let nextAge = older ? (count + 1) * unit : 6 * HOUR;
+  if (watchCache && !cold) nextAge = Math.min(nextAge, ttl.ms);
+  if (cold && !older) nextAge = Math.min(nextAge, (Math.floor(age / 60000) + 1) * 60000);
+  replyTimer = setTimeout(repaintReplyTime, Math.min(DAY, nextAge - age));
+  const relative = older ? replyAgeFormat.format(-count, unit === DAY ? "day" : "hour") : "";
+  const tipAge = cold ? relative || relTime(at) : "";
+  const sig = [at, relative, tipAge, cold && ttl.who, cold && usage.usedTokens, cold && usage.estimated].join("|");
   if (last._sig === sig) return;
   last._sig = sig;
-  last.hidden = !at;
+  last.classList.toggle("old-reply", older);
   last.classList.toggle("cold", cold);
-  if (!at) return;
-  const date = new Date(at), time = clockFormat.format(date), stamp = stampFormat.format(date);
-  const value = document.getElementById("th-last-value"); if (value) value.textContent = time;
+  const stamp = stampFormat.format(at);
+  const value = document.getElementById("th-last-value"); if (value) value.textContent = relative || clockFormat.format(at);
   const tip = document.getElementById("th-last-tip");
   if (cold) {
-    const usage = session.contextUsage;
     const tokens = (usage.estimated ? "~" : "") + compactFormat.format(usage.usedTokens);
     last.title = "";   // the card replaces the native tooltip; two would stack
     last.setAttribute("tabindex", "0");   // keyboard users reach the explanation too
     last.setAttribute("aria-describedby", "th-last-tip");
-    last.setAttribute("aria-label", "Last reply at " + time + ". Prompt cache likely expired.");
+    last.setAttribute("aria-label", "Last reply · " + stamp + ". Prompt cache likely expired.");
     if (tip) tip.innerHTML = '<div class="th-tip-title">Cache likely expired</div>'
-      + "<p>The last reply was <b>" + esc(relTime(at)) + "</b>. " + esc(ttl.who) + " keeps a conversation cached for about "
-      + esc(ttl.label) + ", so your next message will likely resend all <b>" + esc(tokens) + "</b> tokens without the cache discount.</p>"
-      + '<p class="th-tip-foot">Starting something new? Run <code>/clear</code> first.</p>';
+      + "<p>The last reply was <b>" + esc(tipAge) + "</b>. CliDeck warns after " + esc(ttl.label) + " for " + esc(ttl.who)
+      + ". Your next message may need to reprocess <b>" + esc(tokens) + "</b> tokens.</p>"
+      + '<p class="th-tip-foot">Starting something new? Run <code>' + (ttl.freshCommand || "/clear") + '</code> first.</p>';
   } else {
     last.title = "Last finalized reply · " + stamp;
     last.removeAttribute("tabindex");
     last.removeAttribute("aria-describedby");
-    last.setAttribute("aria-label", "Last finalized agent reply at " + time);
+    last.setAttribute("aria-label", "Last finalized agent reply · " + stamp);
     if (tip) tip.textContent = "";
   }
 }
 
-// Prompt cache: providers keep a conversation's prefix cached only for a while after the last request. Past that,
-// the next message re-reads the whole context at full (or cache-write) price. Claude Code on a subscription uses
-// 1h (5m on an API key — we can't tell which, so 1h); OpenAI's current models keep ≥30m. No warning elsewhere:
-// Gemini CLI on a Google login has no prompt cache and Google documents no idle TTL; other CLIs' backends vary.
+// CliDeck estimates cache age from the last finalized reply.
 const CACHE_TTL = {
-  "claude-code": { ms: 60 * 60000, label: "1 hour", who: "Claude Code" },
+  antigravity: { ms: HOUR, label: "1 hour", who: "Antigravity", freshCommand: "/new" },
+  "claude-code": { ms: HOUR, label: "1 hour", who: "Claude Code" },
   codex: { ms: 30 * 60000, label: "30 minutes", who: "Codex" },
 };
 const compactFormat = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 0 });
-let cacheTimer = null;
-function cacheTtl(provider) { return CACHE_TTL[provider] || null; }
-// Only a live, idle session with a context to lose. /clear empties contextUsage (engine), which ends the warning.
-function cacheWatched(s) {
-  return !!(cacheTtl(s.provider) && s.lastAgentAt && s.live !== false && !s.closed && s.status !== "working" && s.contextUsage && s.contextUsage.usedTokens > 0);
-}
-function cacheCold(s) { return cacheWatched(s) && Date.now() - s.lastAgentAt >= cacheTtl(s.provider).ms; }
-function repaintCache() { const s = store.active(); if (s) paintHeaderTelemetry(s); }
+let replyTimer = null;
+function repaintReplyTime() { const s = store.active(); if (s) paintHeaderTelemetry(s); }
 
 function updateEmpty() {
   const s = store.active();

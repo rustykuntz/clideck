@@ -85,7 +85,14 @@ export function initContentDock() {
   // session's documents stay open as tabs, one click away. (A document that arrives for the session you are
   // already in still opens in front — see presentInDock.)
   store.on("active", () => { const entry = docks.get(store.activeId); if (entry) entry.activeId = TERMINAL_TAB; renderDock(); });
-  store.on("reset", () => { for (const entry of docks.values()) releaseEntry(entry); docks.clear(); renderDock(); });   // NB: pendingCloses deliberately survives — see its comment
+  // The engine replays its documents on reconnect. A host workspace (Pulse) is ours alone, so it simply stays.
+  store.on("reset", () => {
+    for (const [sid, entry] of [...docks]) {
+      for (const item of entry.items) if (!isHostWorkspace(item)) releaseItemNode(item);
+      entry.items = entry.items.filter(isHostWorkspace); if (!entry.items.length) docks.delete(sid);
+    }
+    renderDock();
+  });   // NB: pendingCloses deliberately survives — see its comment
   store.on("session:remove", (id) => { pendingCloses.delete(id); for (const [cid, f] of pendingFailures) if (f.sid === id) pendingFailures.delete(cid); const entry = docks.get(id); if (entry) releaseEntry(entry); if (docks.delete(id)) renderDock(); });
   store.on("content:closed", onContentClosed);
   onViewersChange(() => { resetPluginViewerNodes(); renderDock(); });
@@ -529,8 +536,11 @@ function renderDock() {
   // reader was talking took the highlight down with it, and rebuilt the preview's bridge underneath it.
   // That was a large part of "the highlighting is intermittent". Only a node whose tab is gone is removed;
   // `releaseItemNode` unmounts a document only when it is closed, replaced or explicitly reloaded.
+  // That holds across SESSIONS too: every session's open documents stay mounted, parked. Sweeping the other
+  // session's out on a switch reloaded its HTML preview and threw away where the reader had scrolled to.
   const showTerm = activeId === TERMINAL_TAB;
-  const mounted = new Set(items.map((it) => it.node).filter(Boolean));
+  const mounted = new Set();
+  for (const e of docks.values()) for (const it of e.items) if (it.node) mounted.add(it.node);
   // ⚠️ WORK OUT WHAT WILL BE VISIBLE BEFORE HIDING ANYTHING. The sweep below used to hide every frame and then
   // unhide the active one, so on EVERY render — a rename, a new tab, a status change — the frame on screen was
   // told false and then true. A plugin that pauses work while hidden would restart it on unrelated renders.
@@ -538,14 +548,15 @@ function renderDock() {
   const visibleNode = activeItem ? bodyFor(activeItem) : null;
   for (const n of [...bodyEl.children]) {
     if (n === termPanel || n === railEl) continue;
-    if (mounted.has(n) || isPluginFrame(n)) { n.hidden = n !== visibleNode; if (isPluginFrame(n)) setPluginFrameVisible(n, n === visibleNode); }
+    // Parked (see #pane-body > [hidden] in app.css), and inert so focus and Tab can never land in one unseen.
+    if (mounted.has(n) || isPluginFrame(n)) { n.hidden = n.inert = n !== visibleNode; if (isPluginFrame(n)) setPluginFrameVisible(n, n === visibleNode); }
     else n.remove();
   }
   if (termPanel) termPanel.hidden = !showTerm;
   let active = activeItem || null;
   if (!showTerm) {
     if (active && visibleNode) {
-      visibleNode.hidden = false; if (isPluginFrame(visibleNode)) setPluginFrameVisible(visibleNode, true);
+      visibleNode.hidden = visibleNode.inert = false; if (isPluginFrame(visibleNode)) setPluginFrameVisible(visibleNode, true);
       if (visibleNode.parentNode !== bodyEl) bodyEl.appendChild(visibleNode);
     }
   } else onTerminalShown();          // a hidden terminal measures 0, so it must be refit + refocused on return
@@ -582,12 +593,14 @@ function docTab(it, on, entry) {
   tab.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     const path = it.sourcePath || "";
-    openMenu({ x: event.clientX, y: event.clientY }, [{
+    openMenu({ x: event.clientX, y: event.clientY }, [
+    // A workspace was never a file, so the question does not arise.
+    ...(it.workspace ? [] : [{
       label: "Copy file path",
       disabled: !path,
       onSelect: (ctl) => { ctl.close(); copyText(path); },
     }, ...(path ? [] : [{ caption: true, label: "This preview was sent inline — it has no file on disk." }]),
-    { separator: true },
+    { separator: true }]),
     { label: "Close this tab", onSelect: (ctl) => { ctl.close(); closeItem(it.sessionId, it.id); } },
     { label: "Close tabs to the right", disabled: entry.items.indexOf(it) === entry.items.length - 1,
       onSelect: (ctl) => { ctl.close(); const right = entry.items.slice(entry.items.indexOf(it) + 1); for (const item of right) closeItem(it.sessionId, item.id); } },
@@ -631,7 +644,7 @@ function flushPendingFailure(sid, id) {
 function bodyFor(item) {
   if (item.built && item.node) return item.node;
   if (item.workspace) {
-    item.node = pluginFrame(item.pluginId, item.workspaceDef.src, workspaceContext(item), { className: "plugin-frame plugin-workspace", title: item.name, onClose: () => dropLocally(item.sessionId, item.id) });
+    item.node = workspaceBody(item, () => dropLocally(item.sessionId, item.id));
     item.built = true; return item.node;
   }
   const viewer = viewerFor(item.kind);
@@ -842,6 +855,7 @@ function wrapMedia(el, fail, what) {
 function spanIcon(kind) { const s = h("span", "cd-tab-ic"); s.innerHTML = iconForKind(kind) || KIND_ICON[kind] || KIND_ICON.html; return s; }
 // A plugin workspace tab wears its plugin's own mark (named mark or glyph) rather than the HTML document icon.
 function workspaceIcon(item) {
+  if (isHostWorkspace(item)) return h("span", "cd-tab-ic", item.workspaceDef.icon);
   const plugin = (store.plugins || []).find((p) => p.id === item.pluginId);
   if (!plugin || !plugin.icon) return spanIcon(item.kind);
   const s = h("span", "cd-tab-ic cd-tab-ic-plugin"); s.append(actionIcon(plugin.icon)); return s;
@@ -876,6 +890,32 @@ export function openWorkspaceTab(pluginId, definition, options = {}) {
   entry.activeId = id; if (sid === store.activeId) renderDock(); return true;
 }
 
+// A workspace whose definition carries build() is the host's own DOM (Pulse); a plugin's is only ever a sandboxed
+// frame — plugin definitions come through registerWorkspace, which copies no functions.
+function isHostWorkspace(item) { return !!(item.workspace && item.workspaceDef.build); }
+function workspaceBody(item, onClose) {
+  return isHostWorkspace(item) ? item.workspaceDef.build()
+    : pluginFrame(item.pluginId, item.workspaceDef.src, workspaceContext(item), { className: "plugin-frame plugin-workspace", title: item.name, onClose });
+}
+function disposeBody(item, node) {
+  if (isHostWorkspace(item)) item.workspaceDef.dispose?.(node); else disposePluginFrame(node);
+}
+// Keep one owner's open workspaces in step with what they describe: nameOf(id) is its tab name now, or null when
+// the thing is gone and its tab goes with it.
+export function syncWorkspaces(owner, nameOf) {
+  let renamed = false;
+  for (const [sid, entry] of [...docks]) for (const item of [...entry.items]) {
+    if (!item.workspace || item.pluginId !== owner) continue;
+    const name = nameOf(item.workspaceDef.id);
+    if (name == null) dropLocally(sid, item.id);
+    else if (name !== item.name) { item.name = name; renamed = true; }
+  }
+  if (renamed) renderDock();
+  if (!appWs || appWs.pluginId !== owner) return;
+  const name = nameOf(appWs.definitionId);
+  if (name == null) closeAppWorkspace(); else if (name !== appWs.item.name) appWs.rename(name);
+}
+
 // ── App workspace ── With no session selected there is no pane to hold a tab, so a workspace opened then (e.g.
 // Configure from Settings on a fresh install) takes the main pane's empty state instead: the same tab strip with
 // one tab and the same sandboxed frame. One at a time. It shows only while no session is selected, stays mounted
@@ -895,16 +935,17 @@ function openAppWorkspace(pluginId, definition, options) {
     close.addEventListener("click", closeAppWorkspace);
     tab.append(workspaceIcon(item), label, close); strip.append(tab);
     const body = h("div", "pane-body"); body.setAttribute("role", "tabpanel");
-    const frame = pluginFrame(pluginId, definition.src, workspaceContext(item), { className: "plugin-frame plugin-workspace", title: name, onClose: closeAppWorkspace });
+    const frame = workspaceBody(item, closeAppWorkspace);
     body.append(frame); el.append(strip, body); main.append(el);
-    appWs = { pluginId, definitionId: definition.id, item, el, frame };
+    const rename = (next) => { label.textContent = label.title = item.name = next; el.setAttribute("aria-label", next); close.setAttribute("aria-label", "Close " + next); };
+    appWs = { pluginId, definitionId: definition.id, item, el, frame, rename };
   }
   syncAppWorkspace();
   return true;
 }
 function closeAppWorkspace() {
   if (!appWs) return;
-  disposePluginFrame(appWs.frame); appWs.el.remove(); appWs = null;
+  disposeBody(appWs.item, appWs.frame); appWs.el.remove(); appWs = null;
   const empty = document.getElementById("rp-empty"); if (empty) empty.classList.toggle("hidden", !!store.active());
 }
 // The desktop app's Close Tab (Cmd+W): exactly the tab's own X. False when only the terminal is showing, so the
@@ -976,7 +1017,7 @@ function dropLocally(sid, id) {
 
 function releaseItemNode(item) {
   if (!item) return;
-  if (item.node) { disposePluginFrame(item.node); releasePreviews(item.node); if (item.node.remove) item.node.remove(); }
+  if (item.node) { disposeBody(item, item.node); releasePreviews(item.node); if (item.node.remove) item.node.remove(); }
   item.node = null; item.built = false;
 }
 function releaseEntry(entry) { for (const item of (entry && entry.items) || []) releaseItemNode(item); }

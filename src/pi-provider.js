@@ -1,9 +1,14 @@
+const { providerInstaller } = require('./provider-installer');
 const screen = require('./pi-screen');
 const { createPiLaunch } = require('./pi-launch');
 const { structuredContextUsage } = require('./context-usage');
 
 const piProvider = {
   id: 'pi',
+  ...providerInstaller(
+    'curl -fsSL https://pi.dev/install.sh | sh',
+    'powershell -c "irm https://pi.dev/install.ps1 | iex"',
+  ),
   command: 'pi',
   supportsAsk: true,
   closeInput: '\x04',

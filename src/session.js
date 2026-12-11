@@ -7,6 +7,7 @@ const { migrateLegacyHooks } = require('./legacy-hooks');
 const { hasNonemptyFile, waitForNonemptyFile } = require('./transcript-file');
 const { augmentedPath } = require('./custom-command');
 const { nativeProfile } = require('./session-archive');
+const { taskPreview } = require('./task-preview');
 
 const BRACKETED_PASTE_START = '\x1b[200~';
 const BRACKETED_PASTE_END = '\x1b[201~';
@@ -58,6 +59,7 @@ class AgentSession extends EventEmitter {
     this.muted = options.muted === true;
     this.readAloud = options.readAloud === true;
     this.lastAgentAt = Number(options.lastAgentAt) || null;
+    this.lastUserAt = Number(options.lastUserAt) || null;
     this.now = options.now || Date.now;
     this.userActivityUntil = 0;
     this.pendingSubmission = null;
@@ -78,6 +80,7 @@ class AgentSession extends EventEmitter {
     this.baselineCandidate = '';
     this.lastUpdate = '';
     this.latestUpdate = '';
+    this.currentTask = '';
     this.closed = false;
     this.sessionStarted = !this.provider.requiresSessionStart;
     this.submitTimer = null;
@@ -134,10 +137,11 @@ class AgentSession extends EventEmitter {
     this.launchCleanup = launch.cleanup || (() => {});
     const env = sessionEnvironment(launch.env, this.id, this.port, this.colorfgbg, this.serverUrl);
     // Keep only the transcript boundary, never the environment/credentials.
-    this.archiveProfileRoot = nativeProfile(this.provider.id, env, this.cwd);
+    const args = [...extraArgs, ...(launch.args || [])];
+    this.archiveProfileRoot = nativeProfile(this.provider.id, env, this.cwd, args);
     migrateLegacyHooks(this.provider.id, env, this.cwd);
     try {
-      this.terminal = pty.spawn(launch.command, [...extraArgs, ...(launch.args || [])], {
+      this.terminal = pty.spawn(launch.command, args, {
         name: 'xterm-256color',
         cols: this.cols,
         rows: this.rows,
@@ -166,6 +170,7 @@ class AgentSession extends EventEmitter {
       bracketedPaste: this.bracketedPasteMode,
       projectId: this.projectId ?? null,
       ...(this.lastAgentAt && { lastAgentAt: this.lastAgentAt }),
+      ...(this.lastUserAt && { lastUserAt: this.lastUserAt }),
       ...(this.contextUsage !== undefined && { contextUsage: this.contextUsage }),
       ...(this.commandId && { commandId: this.commandId, label: this.commandLabel }),
       ...createdFields,
@@ -307,7 +312,10 @@ class AgentSession extends EventEmitter {
       this.observedCodexTurn = event.turn_id;
       this.handleHook('start', { turn_id: event.turn_id });
     } else if (event.turn_id === this.activeHookTurn) {
-      if (event.type === 'task_complete') {
+      if (event.type === 'item_completed' && event.item?.type === 'AgentMessage'
+          && event.item.phase === 'commentary' && Array.isArray(event.item.content) && this.turnOpen) {
+        this.updateTask(event.item.content.find(part => part?.type === 'text')?.text);
+      } else if (event.type === 'task_complete') {
         this.handleHook('stop', {
           turn_id: event.turn_id,
           last_assistant_message: event.last_agent_message,
@@ -355,6 +363,7 @@ class AgentSession extends EventEmitter {
     const candidate = latestAgentText(menu.choices.length ? stripMenu(lines) : lines, this.userPrompts);
     if (!candidate || candidate === this.baselineCandidate || candidate === this.lastUpdate) return;
     this.lastUpdate = candidate;
+    this.updateTask(candidate);
     this.emitAgentUpdate(candidate);
   }
 
@@ -397,6 +406,11 @@ class AgentSession extends EventEmitter {
     this.lastUpdate = '';
   }
 
+  updateTask(text) {
+    const preview = taskPreview(text);
+    if (preview) this.currentTask = preview;
+  }
+
   finalizeTurn() {
     if (!this.turnOpen) return;
     const hasCanonicalFinal = Boolean(this.pendingFinalText);
@@ -413,6 +427,7 @@ class AgentSession extends EventEmitter {
     }
     this.endReply('The turn ended without a text reply.');
     this.turnOpen = false;
+    this.currentTask = '';
     this.baselineCandidate = candidate;
     this.lastUpdate = '';
     this.pendingFinalText = '';
@@ -431,6 +446,7 @@ class AgentSession extends EventEmitter {
     this.pendingFinal = false;
     this.pendingFinalText = '';
     this.turnOpen = false;
+    this.currentTask = '';
     this.lastUpdate = '';
     this.setStatus('idle');
   }
@@ -450,11 +466,19 @@ class AgentSession extends EventEmitter {
     if (turnId && this.completedHookTurns.has(turnId)) return;
     // Codex can submit several prompts (including steering) within one turn.
     // Record those before the duplicate-start lifecycle guard.
-    if (route === 'start') this.recordNativePrompt(payload);
+    if (route === 'start') {
+      if (turnId && this.activeHookTurn && turnId !== this.activeHookTurn) this.currentTask = '';
+      this.recordNativePrompt(payload);
+      if (!this.provider.userText) this.updateTask(payload.prompt);
+    }
     if (turnId && route === 'start' && turnId === this.activeHookTurn) return;
     if (turnId && (route === 'stop' || route === 'idle') && this.activeHookTurn && turnId !== this.activeHookTurn) return;
     this.setModel(this.provider.model?.(payload));
     if (route === 'context') {
+      if (this.provider.id === 'antigravity') {
+        if (payload.agent_state === 'reviewing' || (payload.agent_state === 'idle' && !this.turnOpen)) this.setStatus('idle');
+        if (this.turnOpen && ['working', 'tool_use'].includes(payload.agent_state)) this.setStatus('working');
+      }
       const usage = this.provider.contextUsage?.(payload);
       if (usage !== undefined) this.setContextUsage(usage);
       return;
@@ -501,7 +525,10 @@ class AgentSession extends EventEmitter {
       }
       return;
     }
-    if (route === 'menu') this.analyzeScreen();
+    if (route === 'menu') {
+      this.analyzeScreen();
+      if (this.turnOpen) this.updateTask(this.provider.toolTask?.(payload));
+    }
   }
 
   completeHookTurn(turnId) {
@@ -526,6 +553,7 @@ class AgentSession extends EventEmitter {
     // against conversation history: repeated identical messages are valid.
     const match = this.pendingPromptEchoes.findIndex(expected => expected.text === text
       || this.provider.promptEchoMatches?.(expected.text, text));
+    this.updateTask(match === -1 ? text : this.pendingPromptEchoes[match].text);
     if (match !== -1) {
       const [expected] = this.pendingPromptEchoes.splice(match, 1);
       // A native prompt echo after Enter, not a paste or the next completion,
@@ -545,7 +573,12 @@ class AgentSession extends EventEmitter {
       this.emit('reply', { type: 'turn.started', sessionId: this.id, ...this.replyOwner });
     }
     this.rawInputOrigin = '';
-    this.emitProtocol('turn.user', { text });
+    this.emitUserTurn(text);
+  }
+
+  emitUserTurn(text, at = this.now()) {
+    this.lastUserAt = at;
+    this.emitProtocol('turn.user', { text, at });
   }
 
   isUserTyping() {
@@ -584,6 +617,7 @@ class AgentSession extends EventEmitter {
     this.endReply('Another request took over this turn.');
     this.flushScreen();
     this.baselineCandidate = this.currentCandidate();
+    this.currentTask = '';
     this.pendingFinal = false;
     this.pendingFinalText = '';
     this.turnOpen = true;
@@ -614,7 +648,7 @@ class AgentSession extends EventEmitter {
       this.pendingPromptEchoes.push(echo);
       if (this.pendingPromptEchoes.length > 32) this.pendingPromptEchoes.shift();
     }
-    this.emitProtocol('turn.user', { text: prompt });
+    this.emitUserTurn(prompt, echo.at);
     this.terminal.write(`${BRACKETED_PASTE_START}${prompt}${BRACKETED_PASTE_END}`);
     const delay = this.promptSubmitDelay(prompt.length);
     clearTimeout(this.submitTimer);
@@ -626,6 +660,7 @@ class AgentSession extends EventEmitter {
       if (!this.closed && this.pendingSubmission === pending) {
         pending.submitted = true;
         echo.submitted = true;
+        if (this.turnOpen) this.updateTask(prompt);
         this.terminal.write('\r');
         pending.resolve({ ok: true });
         if (!this.submitRetryTimer) this.pendingSubmission = null;
@@ -705,6 +740,7 @@ class AgentSession extends EventEmitter {
       bracketedPaste: this.bracketedPasteMode,
       projectId: this.projectId ?? null,
       ...(this.lastAgentAt && { lastAgentAt: this.lastAgentAt }),
+      ...(this.lastUserAt && { lastUserAt: this.lastUserAt }),
       ...(this.contextUsage !== undefined && { contextUsage: this.contextUsage }),
       ...(this.commandId && { commandId: this.commandId, label: this.commandLabel }),
     };

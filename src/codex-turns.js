@@ -50,11 +50,13 @@ function createCodexTurnReader(path, onTurn, onReset = () => {}) {
         if (end === bytes) break;
         if (!skipping) {
           const line = pending.toString('utf8');
-          if (/"(?:task_started|task_complete|turn_aborted)"/.test(line)) {
+          if (/"(?:task_started|task_complete|turn_aborted|commentary)"/.test(line)) {
             let record;
             try { record = JSON.parse(line); } catch {}
             const payload = record?.payload;
-            if (record?.type === 'event_msg' && TURN_TYPES.has(payload?.type)
+            const commentary = payload?.type === 'item_completed' && payload.item?.type === 'AgentMessage'
+              && payload.item.phase === 'commentary';
+            if (record?.type === 'event_msg' && (TURN_TYPES.has(payload?.type) || commentary)
                 && typeof payload.turn_id === 'string' && payload.turn_id.length > 0
                 && payload.turn_id.length <= 256) onTurn(payload);
           }

@@ -173,7 +173,7 @@ function slugId(text, seen) {
   return id;
 }
 
-function inlineMd(t) {
+export function inlineMd(t) {
   let s = esc(t);
   s = s.replace(/`([^`]+)`/g, (_m, c) => "<code>" + c + "</code>");
   s = s.replace(/\*\*([^*]+)\*\*/g, (_m, b) => "<strong>" + b + "</strong>");

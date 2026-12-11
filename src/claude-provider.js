@@ -1,3 +1,4 @@
+const { providerInstaller } = require('./provider-installer');
 const { basename } = require('path');
 const { AGENT_SESSION_GUIDE, hasClaudeSystemPrompt } = require('./agent-session-guide');
 const screen = require('./claude-screen');
@@ -6,6 +7,10 @@ const { claudeContextUsage } = require('./context-usage');
 
 const claudeProvider = {
   id: 'claude-code',
+  ...providerInstaller(
+    'curl -fsSL https://claude.ai/install.sh | bash',
+    'irm https://claude.ai/install.ps1 | iex',
+  ),
   command: 'claude',
   supportsAsk: true,
   closeInput: '\x04\x04',
@@ -17,6 +22,11 @@ const claudeProvider = {
   screen,
   requiresSessionStart: true,
   contextUsage: claudeContextUsage,
+  toolTask(payload) {
+    if (!payload.agent_id && payload.tool_name === 'TaskCreate') {
+      return payload.tool_input?.activeForm || payload.tool_input?.subject;
+    }
+  },
   model: (payload) => payload.model?.display_name || payload.model?.id,
   finalText(payload) {
     return String(payload.last_assistant_message || '').trim();

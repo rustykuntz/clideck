@@ -50,13 +50,17 @@ identity, plus the CliDeck guide supplied at launch. It does not dump environmen
 variables, credentials, arbitrary provider config files or terminal keystrokes.
 Terminal repaint bytes are not treated as conversation messages.
 
-**Claude Code and Codex:** the recorder also follows the JSONL path reported by
+**Claude Code, Codex and Pi:** the recorder also follows the JSONL path reported by
 that session, inside its effective provider profile. It never searches other
 conversations. It preserves original records, including available intermediate
 text, tool names/arguments/results, reasoning summaries or thinking blocks,
 instructions, compaction, errors and usage. Encrypted/redacted values stay as-is;
 hidden reasoning and information omitted by the provider cannot be captured.
 Native versions/settings are available only if those records expose them.
+
+For Pi, the recorder uses the session directory selected by the launch arguments,
+environment or Pi settings. It preserves each native message, including any
+thinking blocks the selected model writes. Ephemeral Pi sessions have no native file.
 
 **Other providers:** native file capture is not implemented yet. CliDeck events
 and received hooks are still recorded, and the header labels native coverage as

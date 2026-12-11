@@ -34,9 +34,9 @@ automatically enrolled. Open the Monitors button beside Task Manager to manage
 them. Checks survive agent stops and engine restarts, but do not run while the
 engine is stopped or the computer sleeps. Resuming stopped agents is opt-in per
 monitor. AI conditions are not included; phone messaging is a separate optional
-plugin. Check failures now alert after two consecutive failures (the first retries
-after 30 seconds), once per breakage until recovery. Repair notices include the
-original add command; correct it before recreating the monitor.
+plugin. Failed checks retry once a minute up to five times. If all retries fail,
+the creating agent receives one short notice and checks continue with backoff.
+The original diagnostic and monitor configuration are available in `clideck errors`.
 
 Agent-initiated command failures now return to their caller, including plugin
 activation and interrupted prompt submission. Background monitor and preview

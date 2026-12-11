@@ -2,7 +2,7 @@
 // PER PROJECT (= session cwd) · one row per session (avatar + name + time + preview +
 // status dot). Coral needs-you wins the eye; unread spends no hue (bold + neutral badge).
 // Dormant (persisted) sessions group the same way and can be resumed or closed.
-import { store } from "../store.js";
+import { store, rowTimeOf } from "../store.js";
 import { createSession, resumeSession, renameSession, closeSession, openProject, updateConfig, deleteProject, checkAvailability } from "../ws.js";
 import { sessionFace, PROVIDER_LIST, DEFAULT_PROVIDER } from "../providers-ui.js";
 import { esc, firstLine, relTime, relTimeShort, shortId, h, basename, projectLabels, inlineRename, copyText, askAddress, PROJECT_COLORS, SESSION_NAME_MAX, limitSessionName } from "../util.js";
@@ -13,11 +13,13 @@ import { toast } from "./toast.js";
 import { initNotificationToggle } from "./notification-toggle.js";
 import { openFolderPicker } from "./folder-picker.js";
 import { openPromptLibrary } from "./prompts.js";
+import { openPulse, PULSE_ICON } from "./pulse.js";
 import { openProjectCreator } from "./project-creator.js";
 import { initDrag, wasDragging } from "./drag.js";
 import { startBounce } from "./bounce.js";
 import { openSettings } from "./settings.js";
-import { AGENT_PRESETS, providerHealth } from "../agent-presets.js";
+import { providerInstallButton } from "./provider-install.js";
+import { providerHealth } from "../agent-presets.js";
 import { hasActions, resolveActions, runAction } from "./action-registry.js";
 
 const CHEVRON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
@@ -125,7 +127,7 @@ export function initSidebar() {
   renderChrome();
   // Dormant rows age too — their slot is a real timestamp now, not the word "asleep", so it must keep up.
   setInterval(() => { for (const [id, r] of rows) { const s = store.sessions.get(id); if (!s) continue;
-    r.time.textContent = s.live === false ? (s.lastActive ? relTime(s.lastActive) : "") : relTimeShort(s.lastActivity); } }, 30000);
+    r.time.textContent = s.live === false ? relTime(rowTimeOf(s)) : relTimeShort(rowTimeOf(s)); } }, 30000);
 }
 
 function setFilter(f) { store.setFilter(f); }
@@ -147,13 +149,18 @@ function createGroup(key, kind, meta) {
   const actions = h("div", "g-actions");
   const folderBtn = h("button", "g-icon", FOLDER_ICON); folderBtn.type = "button";
   folderBtn.title = "Open folder"; folderBtn.setAttribute("aria-label", "Open folder");
+  const pulseBtn = kind === "project" ? h("button", "g-icon g-pulse", PULSE_ICON) : null;
+  if (pulseBtn) {
+    pulseBtn.type = "button"; pulseBtn.title = "Open Pulse"; pulseBtn.setAttribute("aria-label", "Open Pulse");
+    pulseBtn.onclick = (e) => { e.stopPropagation(); openPulse(meta.projectId); };
+  }
   const gmenuBtn = h("button", "g-icon", DOTS_ICON); gmenuBtn.type = "button"; gmenuBtn.title = kind === "project" ? "Project actions" : isPrev ? "Dormant actions" : "Group actions";
   gmenuBtn.setAttribute("aria-haspopup", "menu"); gmenuBtn.setAttribute("aria-label", gmenuBtn.title); gmenuBtn.setAttribute("aria-expanded", "false");
   const wrap = h("div", "new-wrap");
   const plus = h("button", "new-btn sm", "+"); plus.title = "New session here";
   wrap.appendChild(plus);
   if (isPrev) actions.append(gmenuBtn);                 // no folder / + on the graveyard — just Clear dormant
-  else actions.append(folderBtn, gmenuBtn, wrap);
+  else actions.append(folderBtn, ...(pulseBtn ? [pulseBtn] : []), gmenuBtn, wrap);
   head.append(chev, dot, name, count, actions);
   const rowsEl = h("div", "rows");
   root.append(head, rowsEl);
@@ -599,9 +606,9 @@ function renderRow(id) {
     r.badge.style.display = "none";
     r.actions.style.display = "";
     // "asleep" restated what the row already says (dimmed, zzz dot, Resume). The slot above Resume now
-    // carries when the session was last active — and stays EMPTY rather than lying if the engine sent no
+    // carries when the conversation last moved — and stays EMPTY rather than lying if the engine sent no
     // stamp, because a client-stamped time would read "now" for a session that has slept for a week.
-    r.time.textContent = s.lastActive ? relTime(s.lastActive) : "";
+    r.time.textContent = relTime(rowTimeOf(s));
     applyVisibility(id);
     return;
   }
@@ -626,7 +633,7 @@ function renderRow(id) {
   setBounce(r, !editing && !s.attention && s.status === "working");
   if (s.unread > 0 && !s.attention) { r.badge.style.display = ""; r.badge.textContent = s.unread > 9 ? "9+" : String(s.unread); }
   else r.badge.style.display = "none";
-  r.time.textContent = relTimeShort(s.lastActivity);
+  r.time.textContent = relTimeShort(rowTimeOf(s));   // the last message, not the last screen repaint
   applyVisibility(id);
 }
 
@@ -773,12 +780,8 @@ function renderProviderOpts(box, onSpawn) {
     const opt = h("div", "pv-opt " + p.cls + (missing ? " pv-missing" : ""));
     const mini = h("div", "mini"); mini.appendChild(p.mark()); opt.appendChild(mini);
     opt.appendChild(h("div", "lbl", esc(p.label) + "<small>" + esc(p.id) + "</small>"));
-    if (missing) {   // not spawnable — offer the install/update command instead (v1 creator.js:68-96)
-      const add = h("button", "pv-add", health.state === "outdated" ? "Update" : "Add"); add.type = "button";
-      add.title = health.installCmd || "";
-      add.addEventListener("mousedown", (e) => e.stopPropagation());
-      add.addEventListener("click", (e) => { e.stopPropagation(); showInstallToast(p.label, health.installCmd); });
-      opt.appendChild(add);
+    if (missing) {
+      opt.appendChild(providerInstallButton(p, health, "pv-add"));
     } else {
       if (mru && p.id === mru) opt.appendChild(h("div", "def recent", "recent"));
       else if (p.id === DEFAULT_PROVIDER) opt.appendChild(h("div", "def", "default"));
@@ -798,11 +801,6 @@ function renderProviderOpts(box, onSpawn) {
   }
   if (!count) box.appendChild(h("div", "pv-empty", "No agents are shown. Enable one in Settings → CLI Agents."));
 }
-function showInstallToast(label, cmd) {
-  if (!cmd) { toast.info({ id: "install", title: label, body: "This agent isn't installed." }); return; }
-  toast.info({ id: "install", title: "Add " + label, body: "Run this to install:\n\n`" + cmd + "`", markdown: true, duration: 0 });
-}
-
 // The picker body = menu.js's single render() item, so its inputs receive typing/Enter and only Escape /
 // outside-click / scroll dismiss it. opts: { errorMsg, rawName, rawPath, projectChoice, focusName }.
 function buildPickerForm(ctl, mode, opts = {}) {

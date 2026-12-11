@@ -32,6 +32,7 @@ const CONTROL_TYPES = new Set([
   'config.get',
   'config.update',
   'checkAvailability',
+  'provider.install',
   'plugins.refresh',
   'plugin.install',
   'plugin.remove',
@@ -78,6 +79,7 @@ function hasValidControlFields(message) {
   }
   if (message.type === 'config.get') return hasValidRequestId(message);
   if (message.type === 'checkAvailability') return true;
+  if (message.type === 'provider.install') return isString(message.provider, 100);
   if (message.type === 'plugins.refresh' || message.type === 'plugin.openFolder') {
     return hasValidRequestId(message);
   }

@@ -103,6 +103,7 @@ function modelName(value) { return typeof value === "string" ? value.trim().slic
 function applySessionTelemetry(session, event) {
   if (hasOwn(event, "contextUsage")) session.contextUsage = contextUsage(event.contextUsage);
   if (hasOwn(event, "lastAgentAt")) session.lastAgentAt = epochMs(event.lastAgentAt);
+  if (hasOwn(event, "lastUserAt")) session.lastUserAt = epochMs(event.lastUserAt);
   if (hasOwn(event, "model")) session.model = modelName(event.model);
 }
 
@@ -135,11 +136,14 @@ function makeSession(ev) {
     readAloud: ev.readAloud === true,          // per-session automatic read-aloud (engine-persisted, default off)
     bracketedPaste: typeof ev.bracketedPaste === "boolean" ? ev.bracketedPaste : null,
     workStartedAt: 0,
-    // The ENGINE's last-activity stamp (persistence.js `lastActive`), epoch ms, or null when it did not send
-    // one. Kept SEPARATE from lastActivity, which this client stamps: a dormant row must show a real time or
-    // no time, never "now" for a session that has been asleep for a week.
+    // When the terminal last produced output: the ENGINE's stamp (persistence.js `lastActive`, epoch ms, null
+    // when it sent none), advanced by LIVE output only — never by a replay, a status or a rename. It is only the
+    // row's fallback for a session that has never had a message (see lastMessageAt): a TUI repaints its screen
+    // all the time, so "last output" said "12m" for an agent that last replied two hours ago.
     lastActive: engineActive(ev),
-    unread: 0, closed: false, lastActivity: engineActive(ev) || Date.now(), outputBuf: "",
+    // When YOU last sent the agent something: the engine's stamp when it sends one, else the live turn.user.
+    lastUserAt: epochMs(ev.lastUserAt),
+    unread: 0, closed: false, outputBuf: "",
     // derived needs-you / attention flag — computed in ONE place
     get attention() { return this.status === "idle" && this.menu.length > 0; },
   };
@@ -167,6 +171,7 @@ function applyEvent(ev) {
     case "engine.update": engineUpdate = { ...ev }; emit("engine.update", engineUpdate); return;
     case "user.notices": emit("user:notices", ev); return;      // every unread `clideck notify` message (replay)
     case "user.notice": emit("user:notice", ev); return;        // one new message; ui/user-notices.js shows it
+    case "pulse.updated": emit("pulse:updated", ev.projectId); return;   // a project's Pulse has a new post; ui/pulse.js refetches
     case "monitors.updated":
       monitors = { list: Array.isArray(ev.monitors) ? ev.monitors : [], error: typeof ev.error === "string" ? ev.error : "" };
       emit("monitors", monitors); return;
@@ -212,7 +217,7 @@ function applyEvent(ev) {
     case "content.show": emit("content:show", ev); return;   // {sessionId,contentId,kind,name,url} — re-emit only; the engine holds the asset and replays it on connect
     case "content.closed": emit("content:closed", ev); return;   // {sessionId,contentId} — the engine dropped an asset; every client retires that tab, and NONE answers back
     case "content.resolve.result": emit("content:resolved", ev); return;   // requester-only {sessionId, resolved:{candidate: absPath|null}}
-    case "prompt.show": emit("prompt:show", ev); return;     // {sessionId,promptId,question,options} OR {sessionId,promptId,annotate:{contentId,url,name}} — a blocked agent asks
+    case "prompt.show": emit("prompt:show", ev); return;     // {sessionId,promptId,annotate:{contentId,url,name}} — a blocked agent asks
     case "prompt.resolved": emit("prompt:resolved", ev); return;   // {promptId} — answered/timed-out/session-closed; ALWAYS dismiss the card in every client
     case "upload.done": emit("upload:done", ev); return;     // {sessionId,name,path,...} — a raw upload landed
     case "project.open.result": emit("project:openResult", ev); return;   // requester-only {cwd,success,fallback}
@@ -251,7 +256,7 @@ function applyEvent(ev) {
       const known = sessions.get(ev.sessionId);
       if (known) {
         if (respawned(known, ev)) resetProcessState(known);
-        known.live = ev.live !== false; known.pid = ev.pid; known.name = ev.name || ""; known.lastActivity = Date.now();
+        known.live = ev.live !== false; known.pid = ev.pid; known.name = ev.name || "";
         applySessionTelemetry(known, ev);
         known.lastActive = engineActive(ev) || known.lastActive;
         known.muted = ev.muted === true; known.readAloud = ev.readAloud === true;
@@ -273,7 +278,7 @@ function applyEvent(ev) {
     if (!known) { const s = makeSession(ev); sessions.set(s.id, s); emit("session:add", s.id); }
     else {   // same id re-broadcast — resume flip (live/pid), rename (name), mute, or setProject; update IN PLACE, keep history/buffer/unread
       if (respawned(known, ev)) resetProcessState(known);
-      known.live = ev.live !== false; known.pid = ev.pid; known.name = ev.name || ""; known.lastActivity = Date.now();
+      known.live = ev.live !== false; known.pid = ev.pid; known.name = ev.name || "";
       applySessionTelemetry(known, ev);
       known.lastActive = engineActive(ev) || known.lastActive;
       known.muted = ev.muted === true;   // mute toggles arrive as a session.created re-broadcast
@@ -291,7 +296,6 @@ function applyEvent(ev) {
   }
   const s = sessions.get(ev.sessionId);
   if (!s) return;                                  // event for a session we don't track
-  s.lastActivity = Date.now();
   const active = activeId === s.id;
   switch (ev.type) {
     case "session.closed":
@@ -320,8 +324,12 @@ function applyEvent(ev) {
       if (ev.text) emit("session:final", s.id, ev.text);   // live finals only — reconnect replays none
       break;
     case "menu": s.menu = ev.choices || []; s.menuContext = ev.context || ""; emit("session:update", s.id); break;
-    case "output": appendBuf(s, ev.data); emit("session:output", s.id, ev.data, ev.replay === true); break;
-    // turn.user is intentionally ignored — the terminal already echoes what you type.
+    case "output":
+      if (ev.replay !== true) s.lastActive = Date.now();
+      appendBuf(s, ev.data); emit("session:output", s.id, ev.data, ev.replay === true); break;
+    // Its text is not shown (the terminal already echoes what you type); its MOMENT is the row's "last message".
+    // Never replayed on connect, so it cannot fake a fresh time on a reload.
+    case "turn.user": s.lastUserAt = epochMs(ev.at) || Date.now(); emit("session:update", s.id); break;
   }
 }
 
@@ -360,6 +368,12 @@ function reset() {
   archive = { enabled: false, directory: "" }; archiveStatus = null;
   sessions.clear(); transcripts.clear(); pluginsList = []; pluginsSeen = false; activeId = null; pendingLocalCreate = false;
   emit("plugins", pluginsList); emit("reset"); emit("chrome");
+}
+
+// The row's time: the conversation's last message, yours or the agent's (the header's "last reply" clock is the
+// agent's half). A session that has never had one (a shell, a fresh agent) falls back to its last output.
+export function rowTimeOf(s) {
+  return (s && (Math.max(s.lastUserAt || 0, s.lastAgentAt || 0) || s.lastActive)) || null;
 }
 
 export const store = {

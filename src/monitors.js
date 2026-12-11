@@ -6,6 +6,7 @@ const { runMonitorCommand, MAX_OUTPUT } = require('./monitor-runner');
 const MAX_MONITORS = 100, MAX_SEEN = 4000, MAX_STORE = 32 * 1024 * 1024;
 const MAX_EVENTS = 100;
 const MIN_INTERVAL = 30_000, MAX_INTERVAL = 30 * 86400_000, RETRY = 10_000;
+const CHECK_RETRIES = 5, CHECK_RETRY_MS = 60_000;
 const hash = text => createHash('sha256').update(text).digest('hex');
 const short = value => String(value || '').slice(0, 2000);
 const text = (value, max) => typeof value === 'string' && value.trim() && value.length <= max && !value.includes('\0');
@@ -180,6 +181,7 @@ class Monitors {
     const recipe = repairCommand(m);
     this.reportError({ key: `monitor:${m.id}:${stage}`, sessionId, operation: `monitor ${stage}`,
       resumeSession: sessionId === m.sessionId && m.resumeSession,
+      ...(stage === 'check' && { summary: `Monitor ${JSON.stringify(m.name)} still fails after ${CHECK_RETRIES} retries. Checks will continue. Details: clideck errors` }),
       text: `Monitor: ${JSON.stringify(m.name)}\nMonitor ID: ${m.id}\n`
         + `Error: ${message}\nPause: clideck monitor pause ${quote(m.id)}\nRemove: clideck monitor remove ${quote(m.id)}\n`
         + (recipe.length < 8000 ? `Original add command: ${recipe}\n` : 'The original add command exceeds the notice limit. Get the full original configuration with clideck monitor list --json.\n')
@@ -338,10 +340,10 @@ class Monitors {
       else {
         m.state = 'error'; m.message = short(error.message); m.lastCheckAt = this.now();
         m.failures++;
-        m.nextCheckAt = this.now() + (m.failures === 1 ? 30_000
-          : Math.min(3600_000, Math.max(m.everyMs || RETRY, 30_000) * 2 ** Math.min(m.failures - 1, 7)));
+        m.nextCheckAt = this.now() + (m.failures <= CHECK_RETRIES ? CHECK_RETRY_MS
+          : Math.min(3600_000, Math.max(m.everyMs || RETRY, MIN_INTERVAL) * 2 ** Math.min(m.failures - CHECK_RETRIES, 7)));
         this.history(m, 'error', m.message);
-        if (m.failures >= 2) this.reportFailure(m, 'check', m.message);
+        if (m.failures > CHECK_RETRIES) this.reportFailure(m, 'check', m.message);
       }
       this.save();
     }

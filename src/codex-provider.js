@@ -1,9 +1,14 @@
+const { providerInstaller } = require('./provider-installer');
 const screen = require('./codex-screen');
 const { createCodexLaunch } = require('./codex-launch');
 const { watchCodexContext } = require('./context-usage');
 
 const codexProvider = {
   id: 'codex',
+  ...providerInstaller(
+    'curl -fsSL https://chatgpt.com/codex/install.sh | sh',
+    'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"',
+  ),
   command: 'codex',
   supportsAsk: true,
   closeInput: '/exit',

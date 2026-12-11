@@ -4,13 +4,13 @@ import { store } from "../store.js";
 import { requestTranscriptPage } from "../ws.js";
 import { h, shortId, copyText } from "../util.js";
 import { toast } from "./toast.js";
-import { openMenu } from "./menu.js";
+import { openMenu, closeMenu, isMenuOpen } from "./menu.js";
 
 const PAGE_SIZE = 30;
 const NEAR_TOP = 64;          // px from the top that pulls the next page in
 const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
 const DOWNLOAD_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>';
-const EXPORT_PAGE = 100;      // the engine's largest transcript page
+const FULL_PAGE = 100;        // the engine's largest transcript page
 const CLOSE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
 let overlay = null;
@@ -30,6 +30,7 @@ let offRemove = null, offAppend = null, offConnection = null, offReset = null, o
 let replaying = false;
 let search = null, clear = null, updates = null, query = "", searchTimer = null;
 let requestId = null, requestSequence = 0, interrupted = false;
+let beginning = null, seekingBeginning = false;
 
 export function initHistory(terminalFocusTarget) {
   const trigger = document.getElementById("th-history");
@@ -45,6 +46,7 @@ function openHistory(focusTarget) {
   if (!session) return;
   closeHistory(false);
   sessionId = session.id; query = ""; interrupted = false; replaying = false;
+  seekingBeginning = false;
   cursor = undefined;
   loading = false;
   hasMore = true;
@@ -60,6 +62,14 @@ function openHistory(focusTarget) {
   const subtitle = h("div", "hist-subtitle");
   subtitle.textContent = session.name || shortId(session.id);
   heading.append(subtitle);
+  beginning = h("button", "hist-beginning", "Go to beginning");
+  beginning.type = "button";
+  beginning.onclick = () => {
+    if (!hasMore) { list.scrollTop = 0; return; }
+    seekingBeginning = true; failed = false;
+    loadOlder();
+  };
+  heading.append(beginning);
   const close = h("button", "hist-close", CLOSE_ICON);
   close.type = "button"; close.title = "Close"; close.setAttribute("aria-label", "Close");
   close.onclick = () => closeHistory();
@@ -77,11 +87,15 @@ function openHistory(focusTarget) {
   copyAll.title = "Copy conversation"; copyAll.setAttribute("aria-label", "Copy conversation");
   copyAll.onclick = () => exportConversation("copy", copyAll);
   const download = h("button", "hist-act", DOWNLOAD_ICON); download.type = "button";
-  download.title = "Download conversation"; download.setAttribute("aria-label", "Download conversation"); download.setAttribute("aria-haspopup", "menu");
-  download.onclick = () => openMenu(download, [
-    { label: "Text file (.txt)", onSelect: (ctl) => { ctl.close(); exportConversation("txt", download); } },
-    { label: "Markdown (.md)", onSelect: (ctl) => { ctl.close(); exportConversation("md", download); } },
-  ], { align: "end" });
+  download.title = "Download conversation"; download.setAttribute("aria-label", "Download conversation"); download.setAttribute("aria-haspopup", "menu"); download.setAttribute("aria-expanded", "false");
+  download.onclick = () => {   // a toggle, like the app menu: pressing it again closes the menu
+    if (download.getAttribute("aria-expanded") === "true") { closeMenu(); return; }
+    download.setAttribute("aria-expanded", "true");
+    openMenu(download, [
+      { label: "Text file (.txt)", onSelect: (ctl) => { ctl.close(); exportConversation("txt", download); } },
+      { label: "Markdown (.md)", onSelect: (ctl) => { ctl.close(); exportConversation("md", download); } },
+    ], { align: "end", onClose: () => download.setAttribute("aria-expanded", "false") });
+  };
   head.append(heading, field, copyAll, download, close);
   updates = h("button", "hist-updates"); updates.type = "button"; updates.hidden = true;
   updates.onclick = () => refresh();
@@ -123,6 +137,7 @@ function showUpdates(prefix = "New messages") {
   updates.hidden = false;
 }
 function refresh(delay = 0) {
+  seekingBeginning = false;
   clearTimeout(searchTimer); searchTimer = null; requestId = null;
   query = search.value.slice(0, 256).trim(); clear.hidden = !search.value;
   cursor = undefined; requestedBefore = null; loading = false; hasMore = true; failed = false; lastError = "";
@@ -148,7 +163,7 @@ function loadOlder() {
   requestedBefore = Number.isSafeInteger(cursor) ? cursor : null;
   renderMore();
   requestId = "history-" + Date.now().toString(36) + "-" + (++requestSequence);
-  requestTranscriptPage(sessionId, cursor, PAGE_SIZE, { query, requestId });
+  requestTranscriptPage(sessionId, cursor, seekingBeginning ? FULL_PAGE : PAGE_SIZE, { query, requestId });
 }
 
 // Lazy loading needs something to scroll. If a page doesn't overflow the panel there is no scrollbar and no
@@ -177,7 +192,8 @@ function onPage(result) {
   }
 
   const initial = cursor === undefined;
-  const oldHeight = Number(list.scrollHeight) || 0;
+  const oldHeight = seekingBeginning ? 0 : list.scrollHeight;
+  const oldTop = list.scrollTop;
   const turns = Array.isArray(result.turns) ? result.turns : [];
   // `children` is an HTMLCollection in a real browser — it has no indexOf, so the old lookup threw here on
   // EVERY page and nothing ever rendered. The status strip is always first, so older turns insert right after it.
@@ -185,6 +201,13 @@ function onPage(result) {
   for (const turn of turns) list.insertBefore(turnElement(turn), anchor);
   cursor = Number.isSafeInteger(result.cursor) ? result.cursor : null;
   hasMore = result.hasMore === true;
+  if (seekingBeginning) {
+    if (hasMore) { loadOlder(); return; }
+    seekingBeginning = false;
+    renderMore();
+    list.scrollTop = 0;
+    return;
+  }
   renderMore(turns.length === 0 && initial);
   const paintedRequest = requestId;
   requestAnimationFrame(() => {
@@ -192,7 +215,7 @@ function onPage(result) {
     // Anchor the reader: on the first page land at the newest turn, afterwards keep the turn they were looking
     // at exactly where it was while older content is prepended above it.
     if (initial) list.scrollTop = list.scrollHeight;
-    else list.scrollTop += Math.max(0, (Number(list.scrollHeight) || 0) - oldHeight);
+    else list.scrollTop = oldTop + Math.max(0, list.scrollHeight - oldHeight);
     fillViewport();                      // a short page leaves nothing to scroll — keep pulling until it does
   });
 }
@@ -236,20 +259,22 @@ function turnElement(turn) {
 let exporting = false;
 function fetchAllTurns(id) {
   return new Promise((resolve, reject) => {
-    const turns = [], tag = "history-all-" + Date.now().toString(36) + "-";
+    const pages = [], tag = "history-all-" + Date.now().toString(36) + "-";
     let page = 0, before;
+    const disconnected = () => { cleanup(); reject(new Error("Offline — reconnect to export the conversation.")); };
+    const offConnection = store.on("connection", (connected) => { if (!connected) disconnected(); });
     const off = store.on("transcript:page", (result) => {
       if (result.sessionId !== id || typeof result.requestId !== "string" || result.requestId !== tag + page) return;
-      if (!result.success) { off(); reject(new Error(result.error || "Couldn't read the saved conversation.")); return; }
-      turns.unshift(...(Array.isArray(result.turns) ? result.turns : []));
-      if (result.hasMore === true && Number.isSafeInteger(result.cursor) && page < 2000) { before = result.cursor; next(); }
-      else { off(); resolve(turns); }
+      if (!result.success) { cleanup(); reject(new Error(result.error || "Couldn't read the saved conversation.")); return; }
+      pages.push(result.turns);
+      if (result.hasMore === true && Number.isSafeInteger(result.cursor)) { before = result.cursor; next(); }
+      else { cleanup(); resolve(pages.reverse().flat()); }
     });
+    function cleanup() { off(); offConnection(); }
     const next = () => {
-      if (!store.connected) { off(); reject(new Error("Offline — reconnect to export the conversation.")); return; }
-      page++; requestTranscriptPage(id, before, EXPORT_PAGE, { requestId: tag + page });
+      page++; requestTranscriptPage(id, before, FULL_PAGE, { requestId: tag + page });
     };
-    next();
+    if (store.connected) next(); else disconnected();
   });
 }
 function stamp(ts) { const d = ts ? new Date(ts) : null; return d && !Number.isNaN(d.getTime()) ? d.toLocaleString() : ""; }
@@ -285,6 +310,9 @@ async function exportConversation(kind, button) {
 
 function renderMore(empty = false) {
   if (!more) return;
+  beginning.hidden = !!query || (cursor === undefined && !failed) || (!hasMore && !list.querySelector(".hist-turn"));
+  beginning.disabled = !store.connected || (seekingBeginning && loading);
+  beginning.textContent = seekingBeginning && loading ? "Loading beginning…" : "Go to beginning";
   empty = empty || (!loading && !failed && !hasMore && !list.querySelector(".hist-turn"));
   more.classList.remove("error");
   // Scrolling loads older pages; errors also offer Retry.
@@ -293,7 +321,7 @@ function renderMore(empty = false) {
   else if (failed) more.textContent = lastError || "Couldn't load older messages — scroll up to retry";
   else if (empty) more.textContent = query ? "No matching saved messages" : "No saved conversation yet";
   else if (hasMore) more.textContent = query ? "Scroll up for older matches" : "Scroll up for older messages";
-  else more.textContent = query ? "All saved matches loaded" : "Beginning of conversation";
+  else more.textContent = query ? "All saved matches loaded" : "Beginning of saved history";
   if (failed && store.connected) {
     const retry = h("button", "hist-retry", "Retry"); retry.type = "button";
     retry.onclick = () => { failed = false; loadOlder(); }; more.append(retry);
@@ -302,11 +330,13 @@ function renderMore(empty = false) {
 
 function onKey(event) {
   if (event.key !== "Escape" || event.isComposing || search?.isComposing) return;
+  if (isMenuOpen()) return;   // the Download menu takes this Escape (menu.js closes it and refocuses the button)
   event.preventDefault(); event.stopPropagation(); closeHistory();
 }
 
 function closeHistory(restore = true) {
   if (!overlay) return;
+  closeMenu();   // a Download menu must not outlive its dialog (session switch, removal, reconnect)
   document.removeEventListener("keydown", onKey, true);
   if (offPage) offPage(); if (offActive) offActive(); if (offRemove) offRemove();
   offAppend?.(); offConnection?.(); offReset?.(); offReplay?.();

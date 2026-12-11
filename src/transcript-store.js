@@ -145,7 +145,7 @@ class TranscriptStore {
     this.cache = new Map();
     ensurePrivateDataDir(options.dataDir);
     mkdirSync(this.directory, { recursive: true });
-    this.load(options.validIds);
+    this.load(options.validIds, options.onLatestEntry);
   }
 
   path(sessionId) {
@@ -153,7 +153,7 @@ class TranscriptStore {
     return SAFE_SESSION_ID.test(id) ? join(this.directory, `${id}.jsonl`) : null;
   }
 
-  load(validIds) {
+  load(validIds, onLatestEntry) {
     const known = validIds ? new Set(validIds) : null;
     for (const file of readdirSync(this.directory).filter((name) => name.endsWith('.jsonl'))) {
       const id = basename(file, '.jsonl');
@@ -172,6 +172,7 @@ class TranscriptStore {
         );
         const text = records.map(({ entry }) => entry.text).join('\n');
         if (text) this.cache.set(id, tailUtf8(text, this.cacheLimit));
+        if (records.length) onLatestEntry?.(id, records.at(-1).entry);
       } catch {}
     }
   }

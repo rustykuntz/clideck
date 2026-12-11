@@ -10,13 +10,14 @@ const providers = new Map([
   [claudeProvider.id, claudeProvider],
   [antigravityProvider.id, antigravityProvider],
   [codexProvider.id, codexProvider],
-  [geminiProvider.id, geminiProvider],
   [opencodeProvider.id, opencodeProvider],
   [piProvider.id, piProvider],
   [shellProvider.id, shellProvider],
 ]);
 
 function getProvider(id = 'claude-code') {
+  // Saved sessions and explicit Gemini integrations still use the original CLI.
+  if (id === geminiProvider.id) return geminiProvider;
   return providers.get(id) || null;
 }
 

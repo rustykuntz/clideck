@@ -64,6 +64,14 @@ body.resizing iframe { pointer-events:none; } /* Embedded documents must not tak
 .tab.on { background:var(--surface-3); color:var(--text); box-shadow:0 1px 2px rgba(0,0,0,.06); }
 .tab .cnt { font-size:11px; font-weight:700; color:var(--accent); font-variant-numeric:tabular-nums; }   /* inline live count — reads "Unread 8", not a pill */
 .tab .cnt.zero { display:none; }
+/* Wide panel (>30% of the window, sidebar-resize.js): search and All/Unread share one line — the field takes the
+   room, the switch sizes to its labels, both stretch to one height and share the field's radius. */
+.side-filters { display:flex; flex-direction:column; }
+[data-sidebar="wide"] .side-filters { flex-direction:row; align-items:stretch; gap:8px; margin:0 14px 8px; }
+[data-sidebar="wide"] .side-filters > :is(.search, .tabs) { margin:0; }
+[data-sidebar="wide"] .side-filters > .search { flex:1; min-width:0; }
+[data-sidebar="wide"] .side-filters > .tabs { flex:0 0 auto; border-radius:10px; }
+[data-sidebar="wide"] .side-filters .tab { flex:0 0 auto; padding:0 13px; border-radius:8px; }
 
 .project-help { align-self:flex-start; margin:0 16px 4px; padding:4px 0; border:0; background:transparent; color:var(--dim); font:12px/1.5 var(--sans); text-align:left; cursor:pointer; }
 .project-help:hover { color:var(--text); text-decoration:underline; text-underline-offset:3px; }
@@ -71,7 +79,7 @@ body.resizing iframe { pointer-events:none; } /* Embedded documents must not tak
 
 .list { flex:1; overflow-y:auto; padding-bottom:14px; }
 .group-head { display:flex; align-items:center; gap:8px; padding:11px 16px 7px; cursor:pointer; user-select:none; }
-.chev { width:9px; height:9px; border-right:1.5px solid var(--faint); border-bottom:1.5px solid var(--faint); transform:rotate(45deg); transition:transform .16s; margin-right:2px; }
+.chev { flex:0 0 9px; height:9px; border-right:1.5px solid var(--faint); border-bottom:1.5px solid var(--faint); transform:rotate(45deg); transition:transform .16s; margin-right:2px; }
 .group-head.collapsed .chev { transform:rotate(-45deg); }
 .group-name { font-size:11px; letter-spacing:.8px; text-transform:uppercase; color:var(--faint); font-weight:600; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .group-count { font-size:11px; color:var(--faint); flex:0 0 auto; font-variant-numeric:tabular-nums; }   /* legible at rest, subordinate to the name (P7) */
@@ -83,8 +91,15 @@ body.resizing iframe { pointer-events:none; } /* Embedded documents must not tak
 .group-head:hover .new-wrap { opacity:1; }
 /* group header actions — folder · ⋮ · + revealed on hover (or while the ⋮ menu is open) */
 .g-actions { margin-left:auto; flex:0 0 auto; display:flex; align-items:center; gap:3px; opacity:0; transition:opacity .14s; }
-.group-head:hover .g-actions, .g-actions:has([aria-expanded="true"]) { opacity:1; }
+.group-head:hover .g-actions, .g-actions:has([aria-expanded="true"], :focus-visible) { opacity:1; }
 .g-actions .new-wrap { margin-left:0; opacity:1; }
+/* Out of sight, they take no room: the name has the line until you reach for them. Overflowing to the LEFT keeps each
+   button exactly where it will appear. */
+@media (hover:hover) {
+  .g-actions { justify-content:flex-end; }
+  .g-actions > * { flex:0 0 auto; }
+  .group-head:not(:hover) .g-actions:not(:has([aria-expanded="true"], :focus-visible)) { max-width:0; overflow:hidden; }
+}
 .g-icon { width:24px; height:24px; border-radius:7px; border:1px solid transparent; background:transparent; color:var(--faint); cursor:pointer; display:grid; place-items:center; transition:.14s; }
 .g-icon svg { display:block; }
 .g-icon:hover { background:var(--surface-2); color:var(--text); border-color:var(--border); }
@@ -329,6 +344,11 @@ body > .drag-ghost { position:fixed; z-index:500; left:0; top:0; margin:0; point
 .pv-opt.pv-missing { opacity:.6; cursor:default; }
 .pv-opt.pv-missing:hover { background:transparent; }
 .pv-add { margin-left:auto; font-size:11px; font-weight:600; color:var(--accent-ink); background:var(--accent); border:0; border-radius:6px; padding:3px 10px; cursor:pointer; }
+.toast-command { display:flex; gap:6px; align-items:center; margin-top:6px; }
+.toast-command code { min-width:0; overflow-wrap:anywhere; user-select:text; }
+.install-copy { flex:none; display:grid; place-items:center; width:26px; height:26px; border:0; border-radius:5px; background:transparent; color:inherit; cursor:pointer; }
+.install-copy:hover { background:var(--surface-3); }
+.install-copy svg { display:block; width:15px; height:15px; }
 .pv-add:hover { filter:brightness(1.06); }
 /* plugin manager — compact inventory at a glance, full detail only when asked for */
 .plg-head { display:flex; align-items:flex-start; justify-content:space-between; gap:18px; margin:0 0 18px; }
@@ -435,12 +455,12 @@ body > .drag-ghost { position:fixed; z-index:500; left:0; top:0; margin:0; point
 
 /* user-select/user-drag none (like .group-head): grabbing the row's NAME text must not start a native text-drag
    — that would cancel the pointer-based session→project drag (drag.js) and fire a stray HTML5 dragover on .main. */
-.row { position:relative; display:grid; grid-template-columns:auto 1fr auto; column-gap:12px; align-items:center; padding:9px 15px; margin:0 8px; border-radius:12px; cursor:pointer; transition:background .13s; user-select:none; -webkit-user-drag:none; }
+.row { position:relative; display:grid; grid-template-columns:auto 1fr auto; column-gap:calc(6px + 6px * var(--side-k,1)); align-items:center; padding:9px 15px; margin:0 8px; border-radius:12px; cursor:pointer; transition:background .13s; user-select:none; -webkit-user-drag:none; }
 .row svg, .row .avatar { -webkit-user-drag:none; }
 .row:hover { background:var(--surface-1); }
 .row.active { background:var(--surface-2); }
-.avatar { grid-row:1/3; width:40px; height:40px; border-radius:50%; background:linear-gradient(150deg,var(--avatar-a),var(--avatar-b)); display:grid; place-items:center; font-weight:700; font-size:15px; color:var(--avatar-ink); position:relative; flex:0 0 auto; }
-.presence { position:absolute; right:1px; bottom:1px; width:12px; height:12px; border-radius:50%; border:2.5px solid var(--bg-side); }
+.avatar { grid-row:1/3; width:calc(40px * var(--side-k,1)); height:calc(40px * var(--side-k,1)); border-radius:50%; background:linear-gradient(150deg,var(--avatar-a),var(--avatar-b)); display:grid; place-items:center; font-weight:700; font-size:calc(15px * var(--side-k,1)); color:var(--avatar-ink); position:relative; flex:0 0 auto; transition:width .2s cubic-bezier(.2,.7,.3,1), height .2s cubic-bezier(.2,.7,.3,1), font-size .2s cubic-bezier(.2,.7,.3,1); }
+.presence { position:absolute; right:calc(2px * var(--side-k,1) - 1px); bottom:calc(2px * var(--side-k,1) - 1px); width:calc(6px + 6px * var(--side-k,1)); height:calc(6px + 6px * var(--side-k,1)); border-radius:50%; border:calc(1.5px + 1px * var(--side-k,1)) solid var(--bg-side); transition:width .2s cubic-bezier(.2,.7,.3,1), height .2s cubic-bezier(.2,.7,.3,1), border-width .2s cubic-bezier(.2,.7,.3,1); }
 .row.active .presence { border-color:var(--surface-2); }
 .presence.idle { background:var(--idle); opacity:.6; }
 /* no pulse while working — the preview-line balls own the motion now; two animations on one row read as noise.
@@ -452,11 +472,19 @@ body > .drag-ghost { position:fixed; z-index:500; left:0; top:0; margin:0; point
 .r-name-text { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .r-name-text span { color:var(--faint); font-weight:500; }
 /* compact copy + rename actions beside the name; the icon keeps each action self-explanatory */
-.r-name-btn { flex:0 0 auto; display:grid; place-items:center; width:18px; height:18px; padding:0; border:0; border-radius:5px; background:transparent; color:var(--faint); opacity:.5; cursor:pointer; transition:opacity .12s, color .12s, background .12s; }
+.r-name-btn { flex:0 0 auto; display:grid; place-items:center; width:18px; height:18px; padding:0; border:0; border-radius:5px; background:transparent; color:var(--faint); opacity:.5; cursor:pointer; transition:opacity .12s, width .16s cubic-bezier(.2,.7,.3,1), margin .16s cubic-bezier(.2,.7,.3,1), color .12s, background .12s; }
 .r-name-btn svg { display:block; }
 .row:hover .r-name-btn { opacity:.8; }
 .r-name-btn:hover { opacity:1; color:var(--dim); background:var(--surface-2); }
 .r-copy-btn.copied { opacity:1; color:var(--idle); background:transparent; }
+/* Narrow panel (<20% of the window): the icons give their room to the name and slide in on hover / keyboard
+   focus. Pointer devices only — on touch there is no hover, so they stay. */
+@media (hover:hover) {
+  [data-sidebar="narrow"] .r-name-btn { width:0; margin-left:-6px; overflow:hidden; opacity:0; pointer-events:none; }
+  [data-sidebar="narrow"] .row:is(:hover, :focus-within) .r-name-btn { width:18px; margin-left:0; opacity:.8; pointer-events:auto; }
+  [data-sidebar="narrow"] .row .r-name-btn:hover { opacity:1; }
+}
+@media (prefers-reduced-motion:reduce) { .avatar, .avatar svg, .presence, .r-name-btn { transition:none; } }
 .row.renaming .r-name-btn, .row.renaming .r-menu-btn { display:none; }
 .row.renaming .r-name-text { overflow:visible; flex:1; }
 .r-time { grid-row:1; grid-column:3; font-size:11px; color:var(--faint); white-space:nowrap; }
@@ -853,8 +881,9 @@ body > .drag-ghost { position:fixed; z-index:500; left:0; top:0; margin:0; point
 /* cache likely expired: the clock turns red and explains itself on hover/focus (the card is information, not a control) */
 .th-last { position:relative; transition:color .16s, border-color .16s, background .16s; }
 .th-last-info { display:none; }
-.th-last.cold { color:var(--danger); border-color:color-mix(in srgb,var(--danger) 42%,var(--border)); background:color-mix(in srgb,var(--danger) 9%,transparent); cursor:help; outline:none; }
-.th-last.cold svg, .th-last.cold span { color:var(--danger); }
+.th-last:is(.cold,.old-reply) { color:var(--danger); border-color:color-mix(in srgb,var(--danger) 42%,var(--border)); background:color-mix(in srgb,var(--danger) 9%,transparent); }
+.th-last:is(.cold,.old-reply) :is(svg,span) { color:var(--danger); }
+.th-last.cold { cursor:help; outline:none; }
 .th-last.cold .th-last-info { display:block; opacity:.85; }
 .th-last.cold:focus-visible { box-shadow:0 0 0 2px color-mix(in srgb,var(--danger) 45%,transparent); }
 .th-tip { position:absolute; top:calc(100% + 9px); right:0; z-index:55; width:288px; box-sizing:border-box; padding:12px 14px 11px; border:1px solid var(--border-strong); border-radius:11px; background:var(--surface-1); box-shadow:0 14px 40px var(--shadow); color:var(--dim); font:12px/1.5 var(--sans); white-space:normal; text-align:left; pointer-events:none; visibility:hidden; opacity:0; transform:translateY(-4px); transition:opacity .14s ease, transform .18s cubic-bezier(.2,.7,.3,1), visibility 0s linear .18s; }
@@ -1149,6 +1178,8 @@ body > .drag-ghost { position:fixed; z-index:500; left:0; top:0; margin:0; point
 .hist-overlay.show .hist-modal { transform:none; }
 .hist-head { flex:0 0 auto; display:flex; align-items:center; gap:12px; padding:14px 16px; border-bottom:1px solid var(--border); }
 .hist-heading { flex:1; min-width:0; }
+.hist-beginning { padding:0; border:0; background:transparent; color:var(--accent); font:12px var(--sans); cursor:pointer; }
+.hist-beginning:hover { text-decoration:underline; }
 .hist-title { font-size:14px; font-weight:650; color:var(--text); }
 .hist-subtitle { margin-top:2px; font-size:11.5px; color:var(--faint); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .hist-close { flex:0 0 auto; width:28px; height:28px; display:grid; place-items:center; border:0; border-radius:7px; background:transparent; color:var(--faint); cursor:pointer; }
@@ -1290,7 +1321,7 @@ body > .drag-ghost { position:fixed; z-index:500; left:0; top:0; margin:0; point
   --pv-shell-a:#e6e8eb;  --pv-shell-b:#d7dade;  --pv-shell-ink:#464b52;   /* neutral graphite — the deliberate non-provider treatment */
 }
 .avatar svg, .th-avatar svg, .pv-opt .mini svg { display:block; }
-.avatar svg { width:21px; height:21px; }
+.avatar svg { width:calc(21px * var(--side-k,1)); height:calc(21px * var(--side-k,1)); transition:width .2s cubic-bezier(.2,.7,.3,1), height .2s cubic-bezier(.2,.7,.3,1); }
 .th-avatar svg { width:15px; height:15px; }
 .avatar.pv-claude-code, .th-avatar.pv-claude-code { background:linear-gradient(150deg,var(--pv-claude-a),var(--pv-claude-b)); color:var(--pv-claude-ink); }
 .avatar.pv-antigravity, .th-avatar.pv-antigravity { background:linear-gradient(150deg,var(--pv-antigravity-a),var(--pv-antigravity-b)); color:var(--pv-antigravity-ink); }
@@ -1302,7 +1333,7 @@ body > .drag-ghost { position:fixed; z-index:500; left:0; top:0; margin:0; point
 /* custom-command sessions (§A) — the neutral avatar face; emoji/char icons render as text */
 .avatar.pv-custom, .th-avatar.pv-custom { background:linear-gradient(150deg,var(--avatar-a),var(--avatar-b)); color:var(--avatar-ink); }
 .pv-emoji { font-size:18px; line-height:1; font-style:normal; }
-.avatar .pv-emoji { font-size:20px; } .th-avatar .pv-emoji { font-size:17px; } .pv-opt .mini .pv-emoji { font-size:15px; }
+.avatar .pv-emoji { font-size:calc(20px * var(--side-k,1)); } .th-avatar .pv-emoji { font-size:17px; } .pv-opt .mini .pv-emoji { font-size:15px; }
 
 /* new-session provider picker — a small popover anchored off the + button */
 .new-wrap { position:relative; }
@@ -1363,11 +1394,29 @@ body > .drag-ghost { position:fixed; z-index:500; left:0; top:0; margin:0; point
    grid, `.plugin-frame` is block. Left to itself that put a full-height preview over the terminal with the
    Terminal tab selected. One rule for every child the pane will ever have, present or future, so the next
    viewer that sets a display cannot bring it back. Scoped to the pane; `#pane-body >` outranks a class, so
-   it needs no `!important`. */
-#pane-body > [hidden] { display:none; }
+   it needs no `!important`.
+   It PARKS rather than display:none: invisible, out of flow, but still laid out in exactly the box it shows in
+   (the pane, inset 0). display:none drops an <iframe>'s layout and Chrome resets its scroll to the top, so an
+   HTML/PDF preview came back at the start every time you left its tab. Parked, every document returns exactly
+   where it was, with nothing to restore and so nothing to jump. The JS also marks it `inert` (no focus/Tab). */
+#pane-body > [hidden] { visibility:hidden; position:absolute; inset:0; pointer-events:none; }
 #term-panel[hidden] { display:none; }
-.cd-tabs { flex:0 0 auto; display:flex; gap:2px; padding:7px 10px 0; overflow-x:auto; scrollbar-width:thin; border-bottom:1px solid var(--border); background:var(--bg-side); }
+.cd-tabs { flex:0 0 auto; display:flex; gap:2px; padding:7px 10px 0; overflow-x:auto; scrollbar-width:none; border-bottom:1px solid var(--border); background:var(--bg-side); }
 .cd-tabs[hidden] { display:none; }
+/* No scrollbar on the strip (browser tab strips have none): the wheel, a trackpad, a tab drag's edge scroll and a
+   clicked tab's glide already move it. Overflow shows as a soft fade on the side that has more tabs, driven by
+   the strip's own scroll position — no JS. Not scrollable → inactive timeline → base opacity 0, no fade. The end
+   cluster (.cd-viewer-actions) carries its own fade, so the right one stands down when it is there. */
+.cd-tabs::-webkit-scrollbar { display:none; }
+.cd-tabs::before, .cd-tabs::after { content:""; position:sticky; z-index:1; flex:0 0 28px; align-self:stretch; pointer-events:none; opacity:0;
+  animation:linear both; animation-timeline:scroll(nearest inline); }
+.cd-tabs::before { left:-10px; margin:0 -20px 0 -10px; background:linear-gradient(90deg, var(--bg-side) 6px, transparent);
+  animation-name:cd-fade-in; animation-range:0 28px; }
+.cd-tabs::after { right:-10px; margin:0 -10px 0 -20px; background:linear-gradient(270deg, var(--bg-side) 6px, transparent);
+  animation-name:cd-fade-out; animation-range:calc(100% - 28px) 100%; }
+.cd-tabs:has(> .cd-viewer-actions)::after { display:none; }
+@keyframes cd-fade-in { to { opacity:1; } }
+@keyframes cd-fade-out { from { opacity:1; } }
 /* Dragging a tab (tab-drag.js): the held tab lifts and follows the pointer; the others slide to open its slot. */
 .cd-tabs { position:relative; }
 .cd-tab[data-item-id] { position:relative; touch-action:pan-x; user-select:none; -webkit-user-select:none; }
@@ -1436,7 +1485,51 @@ body > .drag-ghost { position:fixed; z-index:500; left:0; top:0; margin:0; point
    already reserving that space for plugin actions. */
 .ct-frame, .ct-pdf { flex:1; width:100%; min-height:320px; border:0; background:#fff; }
 .cd-media { display:grid; place-items:center; padding:16px; }
+/* A video is always whole in the pane, controls included: the row is the pane's height, not the video's. With an
+   auto row, max-height:100% has nothing to resolve against and a portrait video pushed its controls off-screen. */
+.cd-media:has(> .ct-video) { grid-template:minmax(0,1fr) / minmax(0,1fr); }
 .ct-img, .ct-video { max-width:100%; max-height:100%; border-radius:8px; }
+/* ── Project Pulse: one line per post, in columns the whole list shares (subgrid), so the eye runs down agents,
+   tags or messages. In a slim pane each post folds to two lines instead. ── */
+.pulse { overflow:auto; overflow-anchor:none; container:pulse / inline-size; background:var(--bg); outline:none; }
+.pulse:focus-visible { box-shadow:inset 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent); }
+.pulse-list { display:grid; grid-template-columns:max-content fit-content(170px) fit-content(120px) minmax(0,1fr); column-gap:16px; padding:8px 0; list-style:none; font-size:13px; line-height:20px; }
+.pulse :is(.pulse-list, .pulse-foot, .pulse-state)[hidden] { display:none; }
+.pulse-row { grid-column:1 / -1; display:grid; grid-template-columns:subgrid; align-items:baseline; padding:6px 24px; border-bottom:1px solid var(--hairline); }
+.pulse-row:last-child { border-bottom:0; }
+.pulse-row:hover { background:color-mix(in srgb, var(--surface-2) 45%, transparent); }
+.pulse-time { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.pulse-agent { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); font-weight:600; }
+.pulse-tag { min-width:0; display:flex; }
+.pulse-chip { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0 7px; border-radius:6px; background:color-mix(in srgb, var(--text) 8%, transparent); color:var(--dim); font-size:11.5px; line-height:18px; font-weight:500; }
+.pulse-message { min-width:0; max-width:96ch; color:var(--text); white-space:pre-wrap; overflow-wrap:anywhere; }
+.pulse-message code { padding:1px 5px; border-radius:5px; background:color-mix(in srgb, var(--text) 8%, transparent); font:.9em var(--mono); }
+.pulse-message a { color:var(--accent); text-decoration:none; }
+.pulse-message a:hover { text-decoration:underline; text-underline-offset:2px; }
+.pulse-row.fresh { animation:pulse-fresh 2.4s ease-out; }
+@keyframes pulse-fresh { 0%, 25% { background:var(--accent-soft); } }
+.pulse-foot { display:flex; align-items:center; justify-content:center; gap:12px; padding:4px 24px 18px; color:var(--dim); font-size:12px; }
+.pulse-btn { height:28px; padding:0 12px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--dim); font:500 12px var(--sans); cursor:pointer; transition:background .12s, color .12s, border-color .12s; }
+.pulse-btn:hover:not(:disabled) { background:var(--surface-2); color:var(--text); border-color:var(--border-strong); }
+.pulse-btn:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.pulse-btn:disabled { cursor:default; opacity:.6; }
+.pulse-state { min-height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; padding:40px 24px; color:var(--dim); font-size:13px; text-align:center; }
+.pulse-state strong { color:var(--text); font-size:14px; font-weight:600; }
+.pulse-state p { max-width:380px; }
+.pulse-state .pulse-btn { margin-top:12px; }
+.pulse-state-ic { margin-bottom:8px; color:var(--faint); }
+.pulse-state-ic svg { display:block; width:26px; height:26px; stroke-width:1.6; }
+.pulse-loading { opacity:0; animation:pulse-late .2s .3s forwards; }   /* a local read is instant: the word only shows if it isn't */
+@keyframes pulse-late { to { opacity:1; } }
+@container pulse (max-width:640px) {
+  .pulse-list { display:block; }
+  .pulse-row { grid-template-columns:fit-content(60%) minmax(0,1fr) max-content; column-gap:8px; row-gap:1px; padding:8px 16px; }
+  .pulse-agent { grid-area:1 / 1; }
+  .pulse-tag { grid-area:1 / 2; }
+  .pulse-time { grid-area:1 / 3; }
+  .pulse-message { grid-area:2 / 1 / auto / -1; }
+}
+@media (prefers-reduced-motion:reduce) { .pulse-row.fresh { animation:none; } }
 /* Plain text + JSON share one quiet document page. Text wraps naturally (logs and prose remain readable at
    narrow widths); formatted JSON preserves indentation and scrolls horizontally rather than corrupting it. */
 .ct-doc { min-height:100%; box-sizing:border-box; padding:clamp(14px,2.5vw,30px); color:var(--text); background:color-mix(in srgb,var(--bg-side) 82%,var(--surface-2)); }
@@ -1720,27 +1813,6 @@ h5.md-h { margin:1.9em 0 .45em; font-size:.94em; font-weight:650; color:var(--di
 .tr-fail { border:1px solid color-mix(in srgb, var(--danger) 40%, var(--border)); border-radius:9px; padding:9px 12px; background:color-mix(in srgb, var(--danger) 6%, transparent); }
 .tr-fail-name { font-size:12.5px; font-weight:600; color:var(--text); }
 .tr-fail-msg { margin-top:5px; font-family:var(--mono); font-size:11.5px; color:var(--dim); white-space:pre-wrap; }
-
-/* ══════════ R2: prompt card (a blocked agent asks) ══════════ */
-.pcard { position:absolute; left:50%; bottom:20px; transform:translateX(-50%) translateY(8px); width:min(560px, calc(100% - 40px)); background:var(--surface-1); border:1px solid var(--border-strong); border-radius:14px; box-shadow:0 18px 50px var(--shadow); padding:16px 18px; opacity:0; transition:opacity .18s, transform .2s cubic-bezier(.2,.8,.2,1); z-index:20; }
-.pcard.show { opacity:1; transform:translateX(-50%) translateY(0); }
-.pcard-glow { position:absolute; inset:0; border-radius:14px; pointer-events:none; animation:pcard-pulse 1.9s ease-in-out infinite; }
-@keyframes pcard-pulse { 0%,100% { box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent), 0 0 0 0 color-mix(in srgb, var(--accent) 20%, transparent); } 50% { box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--accent) 62%, transparent), 0 0 20px 1px color-mix(in srgb, var(--accent) 20%, transparent); } }
-.pcard-head { display:flex; align-items:flex-start; gap:12px; margin-bottom:12px; }
-.pcard-head .pcard-q { flex:1; min-width:0; margin-bottom:0; overflow-wrap:anywhere; }
-.pcard-close { display:grid; place-items:center; flex-shrink:0; width:28px; height:28px; margin:-4px -6px 0 0; padding:0; border:0; border-radius:7px; background:transparent; color:var(--faint); cursor:pointer; }
-.pcard-close:hover { background:var(--surface-3); color:var(--text); }
-.pcard-close:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-.pcard-q { font-size:14px; color:var(--text); line-height:1.5; margin-bottom:12px; font-weight:500; }
-.pcard-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-.pcard-opt { font-size:13px; font-weight:550; color:var(--text); background:var(--surface-3); border:1px solid var(--border); border-radius:9px; padding:8px 16px; cursor:pointer; transition:.12s; }
-.pcard-opt:hover { background:var(--surface-2); border-color:var(--border-strong); }
-.pcard-opt:first-child { color:var(--accent-ink); background:var(--accent); border-color:transparent; }
-.pcard-opt:first-child:hover { filter:brightness(1.08); background:var(--accent); }
-.pcard-input { flex:1; min-width:0; font-size:13px; font-family:var(--sans); color:var(--text); background:var(--bg); border:1px solid var(--border-strong); border-radius:9px; padding:8px 12px; outline:none; transition:border-color .12s; }
-.pcard-input:focus { border-color:var(--accent); }
-.pcard-send { flex:0 0 auto; font-size:13px; font-weight:550; color:var(--accent-ink); background:var(--accent); border:0; border-radius:9px; padding:8px 16px; cursor:pointer; transition:filter .12s; }
-.pcard-send:hover { filter:brightness(1.08); }
 
 /* ══════════ R2: annotate modal ══════════ */
 .an-overlay { position:fixed; inset:0; z-index:640; display:grid; place-items:center; padding:28px; background:color-mix(in srgb, var(--bg) 66%, transparent); backdrop-filter:blur(5px); opacity:0; transition:opacity .18s; }

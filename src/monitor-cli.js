@@ -19,9 +19,8 @@ Use a short completion check (e.g. test -f export.done), not the long job itself
 --at runs once at the next HH:mm in the engine timezone, or at an ISO date with offset.
 Intervals: 30s to 30d. Checks run one at a time, max 30 seconds and 64 KiB output.
 Busy/typing sessions wait; stopped sessions resume only with --resume-session.
-Two consecutive check failures notify the creating agent once until recovery, even with --wake.
-The first failed check retries after 30s; delivery/target errors notify immediately.
-The notice includes the error and exact pause/remove/original-add commands; correct before recreating.
+Failed checks retry once a minute, up to five times. If all retries fail, the creator gets one short notice.
+Checks then back off until recovery. Run clideck errors for details. Delivery and target errors report immediately.
 Error notices do not complete one-shot monitors or block subsequent checks.
 acknowledge clears uncertain delivery WITHOUT resending it; inspect the terminal first.
 Monitors run while CliDeck is running and the Mac/Linux host is awake.

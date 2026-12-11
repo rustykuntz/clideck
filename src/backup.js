@@ -75,10 +75,10 @@ function sessionDefinition(v) {
     if (v[key] !== undefined && v[key] !== null) requireValid(id(v[key]));
     if (v[key] !== undefined) out[key] = v[key];
   }
-  for (const key of ['cols', 'rows', 'lastAgentAt']) {
+  for (const key of ['cols', 'rows', 'lastAgentAt', 'lastUserAt']) {
     if (v[key] !== undefined) {
       requireValid(typeof v[key] === 'number' && Number.isFinite(v[key]) && v[key] >= 0);
-      if (key !== 'lastAgentAt') requireValid(Number.isInteger(v[key]) && v[key] > 0 && v[key] <= 1000);
+      if (key === 'cols' || key === 'rows') requireValid(Number.isInteger(v[key]) && v[key] > 0 && v[key] <= 1000);
       out[key] = v[key];
     }
   }

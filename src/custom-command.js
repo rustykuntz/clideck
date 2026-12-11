@@ -5,7 +5,11 @@ const ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))/g;
 
 function augmentedPath(current = process.env.PATH || '', home = homedir()) {
   const paths = current.split(delimiter).filter(Boolean);
-  for (const path of [join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']) {
+  const defaults = [join(home, '.local', 'bin'), join(home, '.opencode', 'bin'),
+    join(process.env.PI_CODING_AGENT_DIR || join(home, '.pi', 'agent'), 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) defaults.push(
+    join(process.env.LOCALAPPDATA, 'agy', 'bin'), join(process.env.LOCALAPPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'));
+  for (const path of defaults) {
     if (!paths.includes(path)) paths.push(path);
   }
   return paths.join(delimiter);

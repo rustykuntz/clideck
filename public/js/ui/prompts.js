@@ -39,18 +39,33 @@ function deletePrompt(id) {
 // group to the top. Partition the INPUT, rank the result. Never partition a ranked list.
 const RANK_EXACT = 3, RANK_NAME = 2, RANK_BODY = 1;
 const PROMPT_EXACT = 4, PROMPT_PREFIX = 3;
-function searchPrompts(prompts, filter) {
+function searchPrompts(prompts, filter, { minBodyLength = 1 } = {}) {
   const q = (filter || "").toLowerCase().trim();
   if (!q) return prompts;
   return prompts
-    .map((p, i) => ({ p, i, rank: promptRank(p, q) }))
+    .map((p, i) => ({ p, i, rank: promptRank(p, q, minBodyLength) }))
     .filter((m) => m.rank)
     .sort((a, b) => b.rank - a.rank || a.i - b.i)
     .map((m) => m.p);
 }
-function promptRank(p, q) {
+// Return the visible title span so "lastm" also highlights the space in "last m".
+function promptPrefixLength(name, q) {
+  if (name.startsWith(q)) return q.length;
+  if (/\s/.test(q)) return 0;
+  let matched = 0;
+  for (let i = 0; i < name.length; i++) {
+    if (/\s/.test(name[i])) continue;
+    if (name[i] !== q[matched]) return 0;
+    if (++matched === q.length) return i + 1;
+  }
+  return 0;
+}
+function promptRank(p, q, minBodyLength) {
   const name = String(p.name || "").toLowerCase();
-  return name === q ? PROMPT_EXACT : name.startsWith(q) ? PROMPT_PREFIX : name.includes(q) ? RANK_NAME : String(p.text || "").toLowerCase().includes(q) ? RANK_BODY : 0;
+  if (name === q) return PROMPT_EXACT;
+  if (promptPrefixLength(name, q)) return PROMPT_PREFIX;
+  if (name.includes(q)) return RANK_NAME;
+  return q.length >= minBodyLength && String(p.text || "").toLowerCase().includes(q) ? RANK_BODY : 0;
 }
 
 // ── paste into the active terminal + refocus ───────────────────────────────────
@@ -166,6 +181,10 @@ function highlight(text, q) {
   if (i < 0) return esc(text);
   return esc(text.slice(0, i)) + "<mark>" + esc(text.slice(i, i + q.length)) + "</mark>" + esc(text.slice(i + q.length));
 }
+function highlightPromptName(name, q) {
+  const length = promptPrefixLength(name.toLowerCase(), q);
+  return highlight(name, length ? name.slice(0, length).toLowerCase() : q);
+}
 function truncate(s, n) { return s.length > n ? s.slice(0, n) + "…" : s; }
 
 const NEW_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
@@ -265,7 +284,7 @@ function renderList() {
   for (const p of filtered) {
     const row = node("div", "pl-row");
     const main = node("div", "pl-row-main");
-    const nm = node("div", "pl-name"); nm.innerHTML = highlight(p.name, q);
+    const nm = node("div", "pl-name"); nm.innerHTML = highlightPromptName(p.name, q);
     const tx = node("div", "pl-text"); tx.innerHTML = highlight(p.text, q);
     main.append(nm, tx);
     const actions = node("div", "pl-row-actions");
@@ -365,7 +384,7 @@ let lastTriggerTime = 0, lastTriggerKey = "", lastKeyWasPrintable = false;
 // ── typo tolerance: an APPENDED tail, never a re-rank ──────────────────────────────────────────────
 // The LITERAL pipeline above runs first and this scores only the items it REJECTED, so a literal result can
 // never be displaced, reordered or duplicated by the tail — true by construction, not by a filter someone has
-// to keep correct later.
+// to keep correct later. `test-ui/picker-order-it.mjs` records that order.
 //
 // ⚠️ NEVER PROMPT BODIES. A row shows `truncate(m.text, 80)`, so a near-match 2000 characters into a body
 // renders a row whose visible text contains nothing like what was typed. A result the user cannot see the
@@ -416,7 +435,7 @@ function promptIsMine(prompt) {
 const MODES = {
   prompt: {
     label: "Prompts", prefix: "//", empty: "No matching prompts", hint: 'Type <kbd>//</kbd> to search your prompt library',
-    matches: () => searchPrompts(projectFirstPrompts(getPrompts()), acBuffer),
+    matches: () => searchPrompts(projectFirstPrompts(getPrompts()), acBuffer, { minBodyLength: 4 }),
     similar: (exact) => similarTail(getPrompts(), exact, acBuffer.trim().toLowerCase(),
       [(p) => p.name], promptIsMine),
     main: (m) => m.name, sub: (m) => truncate(m.text, 80),
@@ -543,7 +562,8 @@ function renderAc() {
   acMatches.forEach((p, i) => {
     if (i === acSimilarFrom) list.appendChild(node("div", "pl-ac-group", "Similar matches"));
     const item = node("div", "pl-ac-item" + (i === acSelected ? " sel" : "") + (acSimilarFrom >= 0 && i >= acSimilarFrom ? " similar" : ""));
-    const nm = node("div", "pl-ac-name"); nm.innerHTML = highlight(cfg.main(p), q);
+    const nm = node("div", "pl-ac-name");
+    nm.innerHTML = acMode === "prompt" ? highlightPromptName(p.name, q) : highlight(cfg.main(p), q);
     const tx = node("div", "pl-ac-text"); tx.innerHTML = highlight(cfg.sub(p), q);
     item.append(nm, tx);
     item.addEventListener("mousedown", (e) => { e.preventDefault(); closePromptDropdown(); cfg.complete(p); });

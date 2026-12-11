@@ -8,7 +8,17 @@ export const SIDEBAR_DEFAULT = 340, SIDEBAR_MIN = 240, SIDEBAR_MAX = 560;
 
 const clamp = (px) => Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(px)));
 let cur = SIDEBAR_DEFAULT;
-function applyWidth(px) { cur = clamp(px); document.documentElement.style.setProperty("--sidebar-w", cur + "px"); }
+// The panel adapts to its share of the window (Or): below 20% the row's copy/rename icons wait for hover so the
+// name gets the room; above 30% search and All/Unread share one line; provider avatars are full size from 25%
+// and shrink linearly to half at SIDEBAR_MIN (--side-k 1 → .5). One place decides, CSS only reads.
+function applyWidth(px) {
+  cur = clamp(px);
+  const root = document.documentElement, vw = window.innerWidth || root.clientWidth || 1, full = vw * 0.25;
+  const k = full <= SIDEBAR_MIN ? 1 : Math.max(0.5, Math.min(1, 0.5 + 0.5 * (cur - SIDEBAR_MIN) / (full - SIDEBAR_MIN)));
+  root.style.setProperty("--sidebar-w", cur + "px");
+  root.style.setProperty("--side-k", k.toFixed(3));
+  root.dataset.sidebar = cur < vw * 0.2 ? "narrow" : cur > vw * 0.3 ? "wide" : "mid";
+}
 
 export function sidebarWidth() { const v = read(); return v == null ? SIDEBAR_DEFAULT : clamp(v); }
 
@@ -50,7 +60,7 @@ export function initSidebarResize() {
   };
   handle.addEventListener("pointermove", updateTip);
   handle.addEventListener("pointerenter", updateTip);
-  window.addEventListener("resize", () => updateTip());
+  window.addEventListener("resize", () => { applyWidth(cur); updateTip(); });
   handle.addEventListener("lostpointercapture", onUp);
   handle.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || dragging) return;

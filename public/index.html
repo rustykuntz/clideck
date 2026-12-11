@@ -39,16 +39,18 @@ if(w>=240&&w<=560)document.documentElement.style.setProperty('--sidebar-w',w+'px
         <div class="new-wrap"><button class="new-btn" id="new-btn" title="New session">+</button></div>
       </div>
     </div>
-    <div class="search">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg>
-      <input id="search" placeholder="Search sessions" autocomplete="off" spellcheck="false">
-      <button class="search-clear" id="search-clear" title="Clear search" aria-label="Clear search">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
-      </button>
-    </div>
-    <div class="tabs">
-      <div class="tab on" id="tab-all">All</div>
-      <div class="tab" id="tab-unread">Unread <span class="cnt zero" id="unread-cnt">0</span></div>
+    <div class="side-filters">
+      <div class="search">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg>
+        <input id="search" placeholder="Search sessions" autocomplete="off" spellcheck="false">
+        <button class="search-clear" id="search-clear" title="Clear search" aria-label="Clear search">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="tabs">
+        <div class="tab on" id="tab-all">All</div>
+        <div class="tab" id="tab-unread">Unread <span class="cnt zero" id="unread-cnt">0</span></div>
+      </div>
     </div>
     <button class="project-help" id="team-help-btn" type="button" aria-haspopup="dialog">How agents work together</button>
     <div class="list" id="list">

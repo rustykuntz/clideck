@@ -9,6 +9,9 @@ const geminiProvider = {
   streamsAgentTextFromScreen: false,
   requiresSessionStart: true,
   requiresResumeTranscript: true,
+  toolTask(payload) {
+    if (payload.tool_name === 'update_topic') return payload.tool_input?.strategic_intent || payload.tool_input?.title;
+  },
   finalText(payload) {
     return String(payload.prompt_response || '').trim();
   },

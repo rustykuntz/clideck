@@ -91,6 +91,7 @@ class AgentSession extends EventEmitter {
     this.nativeDraftStarted = false;
     this.menu = [];
     this.menuContext = '';
+    this.menuMultiSelect = false;
     this.menuKey = JSON.stringify({ choices: [], context: '' });
     this.turnOpen = false;
     this.pendingFinal = false;
@@ -438,10 +439,14 @@ class AgentSession extends EventEmitter {
     if (menuKey !== this.menuKey) {
       this.menu = menu.choices;
       this.menuContext = menu.context;
+      this.menuMultiSelect = menu.multiSelect === true;
       this.menuKey = menuKey;
+      // multiSelect: options are ticked and then submitted, so typing an
+      // option's number does not answer the question.
       this.emitProtocol('menu', {
         choices: menu.choices,
         ...(menu.choices.length && { context: menu.context }),
+        ...(this.menuMultiSelect && { multiSelect: true }),
       });
       if (menu.choices.length) this.setStatus('idle');
     }
@@ -884,7 +889,9 @@ class AgentSession extends EventEmitter {
       this.setStatus('working');
     }
     // Menu approval continues the current turn, regardless of how it was submitted.
-    if (this.menu.length && this.turnOpen && /[\r\n0-9]/.test(input)) {
+    // In a multi-select question these keys only tick options; the screen and
+    // hooks report when it is submitted.
+    if (this.menu.length && this.turnOpen && !this.menuMultiSelect && /[\r\n0-9]/.test(input)) {
       this.beginTurn();
       this.setStatus('working');
     }

@@ -3,6 +3,10 @@ const MENU_TOP_RE = /^\s*[╭┌┏╔].*[╮┐┓╗]\s*$/;
 const MENU_BOTTOM_RE = /^\s*[╰└┗╚].*[╯┘┛╝]\s*$/;
 const MENU_RULE_RE = /^\s*[─━═-]{5,}\s*$/;
 const MENU_CONTEXT_RULE_RE = /^\s*[─━═╌┄┈-]{5,}\s*$/u;
+// A multi-select question marks each option with a tick box and puts a button
+// row (Next or Submit) below the options.
+const MENU_CHECKBOX_RE = /^\[[ xX✔✓]\]\s+/u;
+const MENU_BUTTON_RE = /^\s*(?:[│❯›]\s*)*(?:Next|Submit)\s*[│]?\s*$/u;
 
 function cleanMenuLabel(text) {
   return String(text || '').replace(/[│┃║]\s*$/u, '').trim();
@@ -39,6 +43,9 @@ function createMenuParser({
 
     const choices = [];
     let firstChoiceIndex = -1;
+    let multiSelect = false;
+    // The Next or Submit row below a multi-select question's options.
+    let button = null;
     const searchFrom = MENU_CHOICE_RE.test(lines[footerIndex]) ? footerIndex : footerIndex - 1;
     for (let index = searchFrom; index >= scanStart; index--) {
       const line = lines[index];
@@ -47,23 +54,49 @@ function createMenuParser({
       const match = line.match(MENU_CHOICE_RE);
       if (!match) {
         if (choices.length && /^\s{2,}\S/.test(line)) continue;
+        if (!choices.length && !button && MENU_BUTTON_RE.test(line)) {
+          button = { selected: selectionMarker.test(line) };
+          continue;
+        }
+        // The last option's description sits between it and the button row.
+        if (!choices.length && button && /^\s{2,}\S/.test(line)) continue;
         break;
       }
       if (choices.length && Number(match[1]) >= Number(choices[0].value)) break;
+      const label = cleanMenuLabel(match[2]);
+      const box = label.match(MENU_CHECKBOX_RE);
+      if (box) multiSelect = true;
       choices.unshift({
         value: match[1],
-        label: cleanMenuLabel(match[2]),
+        label,
         selected: selectionMarker.test(line),
+        ...(box && { box: box[0] }),
       });
       firstChoiceIndex = index;
     }
-    if (!choices.length || !choices.some((choice) => choice.selected)) return null;
+    // A multi-select question has tick boxes and its button row, and the cursor
+    // can rest on that row. Anything else is read as before: a button row
+    // without tick boxes is not a menu, and a box-like label without a button
+    // row is ordinary text (a checklist in the agent's reply, or a literal label).
+    if (button && !multiSelect) return null;
+    if (!button) multiSelect = false;
+    if (!choices.length || !(choices.some((choice) => choice.selected) || (multiSelect && button.selected))) return null;
+    for (const choice of choices) {
+      const { box } = choice;
+      delete choice.box;
+      if (multiSelect && box) {
+        choice.label = choice.label.slice(box.length);
+        choice.checked = !/\[ \]/.test(box);
+      }
+    }
 
     let startIndex = firstChoiceIndex;
     for (let index = startIndex - 1; index >= scanStart; index--) {
       if (turnMarker.test(lines[index])) break;
       if (lines[index].trim()) startIndex = index;
-      if (MENU_TOP_RE.test(lines[index])) {
+      // A box top ends the question; so does the rule line Claude Code draws
+      // above a multi-select question.
+      if (MENU_TOP_RE.test(lines[index]) || (multiSelect && MENU_RULE_RE.test(lines[index]))) {
         startIndex = index;
         break;
       }
@@ -80,6 +113,7 @@ function createMenuParser({
     }
     return {
       choices,
+      ...(multiSelect && { multiSelect: true }),
       context: extractMenuContext(lines, startIndex, firstChoiceIndex),
       startIndex,
       endIndex,
@@ -93,7 +127,7 @@ function createMenuParser({
     detectMenuDetails(lines) {
       const block = detectMenuBlock(lines);
       return block
-        ? { choices: block.choices, context: block.context }
+        ? { choices: block.choices, context: block.context, ...(block.multiSelect && { multiSelect: true }) }
         : { choices: [], context: '' };
     },
     stripMenu(lines) {

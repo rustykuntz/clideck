@@ -1554,6 +1554,7 @@ class HeadlessServer {
         sessionId: session.id,
         choices: session.menu,
         context: session.menuContext,
+        ...(session.menuMultiSelect && { multiSelect: true }),
       }));
     }
   }

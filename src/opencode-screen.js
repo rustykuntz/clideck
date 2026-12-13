@@ -8,7 +8,7 @@ const menu = createMenuParser({
 function hasInputPrompt(lines) {
   return lines.slice(-24).some((line) => (
     /^\s*[›❯](?:\s|\u00a0)*$/u.test(line)
-    || /\bAsk anything\.\.\./i.test(line)
+    || /\bAsk anything(?:…|\.\.\.)/i.test(line)
   ));
 }
 

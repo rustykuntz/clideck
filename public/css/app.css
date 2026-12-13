@@ -2151,3 +2151,91 @@ html.dk-blurred .term-head .th-avatar { opacity:.7; }
   .dk-engine-mark, .dk-engine-bar i { animation:none; }
   .dk-engine-bar i { left:30%; }
 }
+
+/* ── Wake settings (wake-settings.js) — New Session popover + Session settings modal ── */
+.ss-overlay { z-index:590; }                 /* under the prompt library (600), which its empty state opens */
+.ss-modal { width:440px; }
+.ss-body { padding:2px 18px 14px; }
+.ss-launch { margin-bottom:14px; padding-bottom:14px; border-bottom:1px solid var(--border); }
+.ss-fields { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:10px; }
+.ss-fields select { min-width:0; text-overflow:ellipsis; }
+.ss-launch .ss-warning { color:var(--text); }
+.ss-launch [hidden] { display:none; }
+.ss-status { font-size:11.5px; color:var(--faint); }
+.ss-status.err { color:var(--danger); }
+.tp-done:disabled { opacity:.45; cursor:default; }
+.tp-done:disabled:hover { background:var(--accent); border-color:var(--accent); }
+.wk { display:flex; flex-direction:column; gap:14px; }
+.wk[hidden], .wk-sec[hidden], .wk-rows[hidden], .wk-empty[hidden], .wk-add[hidden], .wk-rm[hidden], .wk-clear-body[hidden], .wk-err[hidden] { display:none; }
+.wk-sec { display:flex; flex-direction:column; gap:6px; }
+.wk-label { font-size:12.5px; font-weight:600; color:var(--text); }
+.wk-hint, .wk-rule, .wk-empty { font-size:11.5px; line-height:1.45; color:var(--faint); }
+.wk-rows { display:flex; flex-direction:column; gap:6px; margin-top:2px; }
+.wk-row { display:flex; flex-direction:column; gap:6px; }
+.wk-row-line { display:flex; align-items:center; gap:6px; }
+.wk-num { flex:0 0 16px; font-size:11px; font-variant-numeric:tabular-nums; color:var(--faint); text-align:right; }
+.wk-rm { flex:0 0 auto; width:26px; height:26px; display:grid; place-items:center; border:0; background:transparent; color:var(--faint); border-radius:7px; cursor:pointer; transition:background .12s, color .12s; }
+.wk-rm:hover { background:var(--surface-3); color:var(--text); }
+.wk-rm:focus-visible, .wk-add:focus-visible, .wk-link:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.wk-add { align-self:flex-start; display:inline-flex; align-items:center; gap:5px; margin-left:22px; padding:4px 8px 4px 6px; font-family:var(--sans); font-size:12px; font-weight:550; color:var(--dim); background:transparent; border:0; border-radius:7px; cursor:pointer; transition:background .12s, color .12s; }
+.wk-add:hover { background:var(--surface-2); color:var(--text); }
+.wk-link { padding:0; border:0; background:none; font:inherit; color:var(--accent); cursor:pointer; text-decoration:underline; text-underline-offset:2px; }
+.wk-clear { padding-top:12px; border-top:1px solid var(--border); }
+.wk-toggle-row { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.wk-clear-body { display:flex; flex-direction:column; gap:6px; }
+.wk-tok-wrap { display:inline-flex; align-items:baseline; gap:4px; white-space:nowrap; }
+.wk-tokens { width:8ch; box-sizing:content-box; background:var(--surface-2); border:1px solid var(--border); border-radius:6px; padding:2px 6px; color:var(--text); font-family:var(--sans); font-size:12px; font-variant-numeric:tabular-nums; text-align:right; outline:none; }
+.wk-tokens:focus { border-color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.wk-tokens.bad { border-color:var(--danger); }
+.wk-tok-unit { color:var(--dim); }
+.wk-err { font-size:11.5px; color:var(--danger); }
+/* New Session popover: the collapsed "Wake options" row and its body */
+.pv-wake { margin:2px 4px 4px; border-top:1px solid var(--border); padding-top:4px; }
+.pv-wake-toggle { width:100%; display:flex; align-items:center; gap:6px; padding:6px 4px; border:0; background:transparent; border-radius:7px; cursor:pointer; font-family:var(--sans); text-align:left; transition:background .12s; }
+.pv-wake-toggle:hover { background:var(--surface-3); }
+.pv-wake-toggle:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.pv-wake-t { font-size:10.5px; letter-spacing:.5px; text-transform:uppercase; color:var(--faint); }
+.pv-wake-sum { flex:1; min-width:0; font-size:11.5px; color:var(--dim); text-align:right; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.pv-wake-chev { flex:0 0 auto; display:grid; color:var(--faint); transition:transform .16s cubic-bezier(.2,.8,.2,1); }
+.pv-wake.open .pv-wake-chev { transform:rotate(90deg); }
+.pv-wake-body { padding:6px 4px 8px; }
+.pv-wake-body[hidden] { display:none; }
+.pv-wake-body .wk { gap:12px; }
+.pv-wake-body .wk-add { margin-left:0; }
+
+/* Saved-prompt picker (wake-settings.js): each row shows the prompt's name + the start of its text; the panel
+   under it searches the library and shows every prompt's overview. */
+.wk-pick { flex:1; min-width:0; display:flex; align-items:center; gap:8px; padding:7px 9px 7px 11px; text-align:left; background:var(--surface-2); border:1px solid var(--border); border-radius:9px; cursor:pointer; font-family:var(--sans); color:var(--text); transition:border-color .12s, background .12s, box-shadow .12s; }
+.wk-pick:hover { border-color:var(--border-strong); }
+.wk-pick:focus-visible, .wk-row.picking .wk-pick { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
+.wk-pick-face { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.wk-pick-name { font-size:12.5px; font-weight:560; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.wk-pick-text { font-size:11.5px; color:var(--faint); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.wk-pick-text[hidden] { display:none; }
+.wk-pick.blank .wk-pick-name { font-weight:450; color:var(--faint); }
+.wk-pick.missing .wk-pick-name { color:var(--danger); }
+.wk-pick-chev { flex:0 0 auto; display:grid; color:var(--faint); transition:transform .16s cubic-bezier(.2,.8,.2,1); }
+.wk-row.picking .wk-pick-chev { transform:rotate(180deg); color:var(--accent); }
+.wk-panel { margin-left:22px; margin-right:32px; display:flex; flex-direction:column; background:var(--surface-1); border:1px solid var(--border-strong); border-radius:10px; box-shadow:0 10px 28px var(--shadow); overflow:hidden; animation:wk-in .14s cubic-bezier(.2,.8,.2,1); }
+@keyframes wk-in { from { opacity:0; transform:translateY(-4px); } to { opacity:1; transform:none; } }
+.wk-search { display:flex; align-items:center; gap:7px; padding:8px 10px; border-bottom:1px solid var(--border); color:var(--faint); }
+.wk-search svg { flex:0 0 auto; }
+.wk-search-input { flex:1; min-width:0; background:transparent; border:0; outline:0; color:var(--text); font-family:var(--sans); font-size:12.5px; }
+.wk-search-input::placeholder { color:var(--faint); }
+.wk-list { max-height:264px; overflow-y:auto; padding:4px; overscroll-behavior:contain; }
+.wk-opt { padding:7px 9px; border-radius:7px; cursor:pointer; }
+.wk-opt + .wk-opt { margin-top:1px; }
+.wk-opt.active { background:var(--surface-3); }
+.wk-opt.current .wk-opt-name { color:var(--accent); }
+.wk-opt.used { cursor:default; opacity:.45; }
+.wk-opt-top { display:flex; align-items:center; gap:6px; min-width:0; }
+.wk-opt-name { flex:1; min-width:0; font-size:12.5px; font-weight:560; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.wk-opt-tag { flex:0 0 auto; font-size:10px; font-weight:600; letter-spacing:.3px; color:var(--faint); }
+.wk-opt-tag.on { display:grid; color:var(--accent); }
+.wk-opt-text { margin-top:2px; font-size:11.5px; line-height:1.45; color:var(--faint); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-word; }
+.wk-opt-name mark, .wk-opt-text mark { background:var(--accent-soft); color:var(--accent); border-radius:3px; padding:0 1px; }
+.wk-none { padding:14px 10px; text-align:center; font-size:11.5px; color:var(--faint); }
+.pv-wake-body .wk-panel { margin-left:0; margin-right:0; }
+.pv-wake-body .wk-list { max-height:220px; }
+.pv-wake-body .wk-num { display:none; }
+@media (prefers-reduced-motion:reduce) { .wk-panel { animation:none; } }

@@ -38,12 +38,21 @@ export const CliDeckNextBridge = async ({ client }) => {
   providerClient = client;
   await post('session-start');
   return { 'chat.message': async ({ sessionID }, { parts }) => {
-    if (primarySession && sessionID !== primarySession) return;
+    if (primarySession && sessionID !== primarySession) {
+      // /new returns to the home screen. Bind its first actual root message;
+      // creating an unrelated conversation or a native subagent cannot steal the row.
+      const next = await client.session.get({ path: { id: sessionID } }).catch(() => null);
+      if (!next?.data || next.data.parentID) return;
+      primarySession = sessionID;
+      latestText = '';
+      await post('session-start', { session_id: sessionID });
+    }
     const text = parts.find(part => part.type === 'text' && !part.synthetic)?.text;
     pendingTask = { sessionID, prompt: taskPreview(text) };
   }, event: async ({ event }) => {
     const properties = event?.properties || {};
     const sessionID = properties.sessionID || properties.info?.id || properties.part?.sessionID || '';
+    if (event?.type === 'session.created' && properties.info?.parentID) return;
     if (!primarySession && sessionID && (
       event?.type === 'session.created'
       || (event?.type === 'message.updated' && properties.info?.role === 'user')

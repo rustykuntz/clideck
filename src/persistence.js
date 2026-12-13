@@ -11,6 +11,9 @@ const { homedir } = require('os');
 const { isAbsolute, join } = require('path');
 const { ensurePrivateDataDir } = require('./private-data-dir');
 
+const { wakeSettings, validWakeSettings } = require('./session-wake');
+const { validModel } = require('./session-model');
+
 const DEFAULT_DATA_DIR = join(homedir(), '.clideck-next');
 const DEFAULT_HISTORY_LIMIT = 2 * 1024 * 1024;
 const SAFE_SESSION_ID = /^[a-zA-Z0-9_-]+$/;
@@ -52,7 +55,8 @@ function normalizeAssets(value) {
 }
 
 function cloneEntry(entry) {
-  const clone = { ...entry };
+  const clone = { ...entry, promptIds: [...entry.promptIds] };
+  if (entry.wakeState) clone.wakeState = { ...entry.wakeState };
   if (entry.assets) {
     clone.assets = Object.fromEntries(Object.entries(entry.assets).map(([id, asset]) => [
       id,
@@ -68,7 +72,10 @@ function normalizeEntry(value) {
   const assets = normalizeAssets(value.assets);
   return {
     id: String(value.id),
+    ...wakeSettings(validWakeSettings(value) ? value : {}),
+    ...(value.wakeState && { wakeState: { ...value.wakeState } }),
     provider: String(value.provider),
+    ...(value.modelOverride && validModel(value.modelOverride) && { modelOverride: value.modelOverride }),
     name: typeof value.name === 'string' ? value.name.trim() : '',
     cwd: String(value.cwd),
     cols: validDimension(value.cols, 120),
@@ -247,6 +254,7 @@ class SessionPersistence {
     const timestamp = this.now();
     const entry = {
       id: session.id,
+      ...wakeSettings(session),
       provider: session.provider.id,
       name: session.name || '',
       cwd: session.cwd,

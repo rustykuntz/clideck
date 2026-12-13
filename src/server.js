@@ -44,6 +44,8 @@ const { TranscriptStore } = require('./transcript-store');
 const { TaskManager } = require('./task-manager');
 const { Monitors } = require('./monitors');
 const { createMonitorDelivery } = require('./monitor-delivery');
+const { wakeSettings } = require('./session-wake');
+const { withModel, providerModels } = require('./session-model');
 const { createSessionDelivery } = require('./session-delivery');
 const { AgentErrors } = require('./agent-errors');
 const { handleAgentErrorHttp } = require('./agent-error-http');
@@ -63,7 +65,7 @@ const { NativeHistory } = require('./native-history');
 const { exportWorkspace, readWorkspace } = require('./portable-backup');
 const { MAX_BACKUP_BYTES, createBackup, previewBackup, restoreBackup } = require('./backup');
 
-const HOOK_ROUTE_RE = /^\/hooks\/([^/]+)\/(start|stop|idle|session-start|session-end|menu|context)$/;
+const HOOK_ROUTE_RE = /^\/hooks\/([^/]+)\/(start|stop|idle|session-start|session-end|menu|context|user)$/;
 const MAX_SHOW_REQUEST_BYTES = MAX_CONTENT_BYTES * 6 + 16 * 1024;
 
 function readJson(req, limit = 100 * 1024) {
@@ -413,6 +415,7 @@ class HeadlessServer {
     return this.startSession({
       provider,
       name: message.name,
+      ...wakeSettings(message),
       providerOptions: this.providerLaunchOptions(provider.id),
       command: customCommand?.command || this.commands[provider.id],
       commandId: customCommand?.id,
@@ -465,7 +468,7 @@ class HeadlessServer {
   }
 
   resumeLaunch(provider, entry) {
-    const providerOptions = this.providerLaunchOptions(provider.id);
+    const providerOptions = withModel(this.providerLaunchOptions(provider.id), provider.id, entry.modelOverride);
     delete providerOptions.resumeHandle;
     // Native CLIs resolve their own conversation IDs. A missing cached transcript
     // path (notably after a v1 import) must never silently turn Resume into New.
@@ -588,7 +591,41 @@ class HeadlessServer {
     throw new Error(`Unknown core plugin operation: ${method}`);
   }
 
-  async restartSession(message) {
+  async updateSession(message) {
+    const id = message.sessionId;
+    let entry = this.persistence.get(id);
+    if (!entry) return;
+    const provider = message.provider ?? entry.provider;
+    const switching = provider !== entry.provider;
+    const modelOverride = message.modelOverride?.trim() ?? (switching ? '' : entry.modelOverride || '');
+    const relaunch = switching || modelOverride !== (entry.modelOverride || '');
+    if (relaunch) {
+      const target = getProvider(provider);
+      if (!target || entry.commandId || entry.provider === 'shell' || provider === 'shell') {
+        throw new Error('Choose a built-in AI agent.');
+      }
+      if (switching) {
+        const installed = await this.availabilityService(this.commands[provider] || target.command);
+        if (!installed.available) throw new Error(`Install ${target.command} before switching providers.`);
+        entry = this.persistence.get(id);
+        if (!entry) return;
+      }
+    }
+    const settings = wakeSettings({ ...entry, ...message });
+    if (relaunch) settings.modelOverride = modelOverride;
+    // Native identifiers and context usage belong to just one provider.
+    if (switching) Object.assign(settings, { provider, resumeHandle: '', transcriptPath: '', wakeState: undefined });
+    const live = this.sessions.get(id);
+    if (live && relaunch) return this.restartSession(message, settings);
+    this.persistence.update(id, settings, true);
+    if (live) {
+      Object.assign(live, settings);
+      live.scheduleAutoClear();
+    }
+    this.broadcast(this.sessionSnapshot(id));
+  }
+
+  async restartSession(message, settings = {}) {
     const id = String(message.sessionId || '');
     const session = this.sessions.get(id);
     if (!session || session.closed) {
@@ -610,14 +647,15 @@ class HeadlessServer {
       return null;
     }
 
-    const entry = this.persistence.get(id);
-    const { providerOptions, resumed } = this.resumeLaunch(session.provider, entry || {});
+    const entry = { ...this.persistence.get(id), ...settings };
+    const provider = settings.provider ? getProvider(settings.provider) : session.provider;
+    const { providerOptions, resumed } = this.resumeLaunch(provider, entry);
     const options = {
       id,
-      provider: session.provider,
+      provider,
       name: session.name,
       providerOptions,
-      command: session.command,
+      command: settings.provider ? this.commands[provider.id] : session.command,
       commandId: session.commandId,
       commandLabel: session.commandLabel,
       cwd: session.cwd,
@@ -634,7 +672,9 @@ class HeadlessServer {
     this.persistence.flushHistory(id);
     this.promptCoordinator.cancelSession(id);
     await session.stopForRestart();
+    const previous = this.persistence.get(id);
     try {
+      this.persistence.update(id, settings);
       const restarted = this.startSession(
         { ...options, lastUserAt: session.lastUserAt, lastAgentAt: session.lastAgentAt },
         false,
@@ -644,6 +684,7 @@ class HeadlessServer {
       this.persistence.update(id, { cols: restarted.cols, rows: restarted.rows }, true);
       return restarted;
     } catch (error) {
+      if (previous) this.persistence.update(id, Object.fromEntries(Object.keys(settings).map(key => [key, previous[key]])), true);
       this.broadcastSessionError(id, {
         code: 'restart_failed',
         operation: 'session.restart',
@@ -654,7 +695,13 @@ class HeadlessServer {
   }
 
   startSession(options, register, createdFields = {}, throwOnError = false) {
-    const session = new AgentSession({ ...options, serverUrl: this.address().httpUrl });
+    const entry = !register && this.persistence.get(options.id);
+    const session = new AgentSession({
+      ...(entry && { ...wakeSettings(entry), wakeState: entry.wakeState, modelOverride: entry.modelOverride }), ...options,
+      wakeConfig: () => this.configStore.get(), serverUrl: this.address().httpUrl,
+    });
+    session.on('wake-state', state => this.persistence.update(session.id, { wakeState: state }));
+    session.on('conversation-cleared', () => this.persistence.update(session.id, { resumeHandle: '', transcriptPath: '' }, true));
     this.sessions.set(session.id, session);
     if (register) this.persistence.register(session);
     const onEvent = (event) => {
@@ -774,7 +821,9 @@ class HeadlessServer {
       sessionId: entry.id,
       protocol: 1,
       provider: entry.provider,
+      modelOverride: entry.modelOverride || '',
       name: entry.name,
+      ...wakeSettings(entry),
       pid: null,
       cwd: entry.cwd,
       cols: entry.cols,
@@ -1227,6 +1276,12 @@ class HeadlessServer {
       if (this.createSession(message) === null) socket.close(1003, 'unknown provider');
       return;
     }
+    if (message.type === 'session.update') {
+      this.updateSession(message).catch(error => this.broadcastSessionError(message.sessionId, {
+        code: 'update_failed', operation: 'session.update', message: error.message,
+      }));
+      return;
+    }
     if (message.type === 'session.resume') {
       this.resumeSession(message.sessionId, message.theme);
       return;
@@ -1430,6 +1485,9 @@ class HeadlessServer {
 
     const session = this.targetSession(message);
     if (!session) {
+      if (message.type === 'prompt' && message.requestId) this.sendControlResult(socket, {
+        type: 'prompt.result', sessionId: message.sessionId, requestId: message.requestId, success: false, error: 'The session has stopped.',
+      });
       if (message.type === 'session.close' && this.removeSessionState(message.sessionId)) {
         this.transcriptStore.delete(message.sessionId);
         this.broadcast({
@@ -1441,10 +1499,23 @@ class HeadlessServer {
       }
       return;
     }
-    if (message.type === 'prompt') session.sendPrompt(message.text, { fromUser: true });
+    if (message.type === 'prompt') {
+      const accepted = session.sendPrompt(message.text, { fromUser: true, requireIdle: Boolean(message.requestId),
+        requestId: message.requestId });
+      if (message.requestId) {
+        const receipt = accepted && session.pendingSubmission?.completion;
+        Promise.resolve(receipt).then(result => this.sendControlResult(socket, {
+          type: 'prompt.result', requestId: message.requestId, sessionId: session.id, success: result?.ok === true,
+          ...(!result?.ok && { error: result?.message || 'The session could not accept this message.' }),
+        }));
+      }
+    }
     else if (message.type === 'input') {
       if (message.userActivity === true) session.markUserActivity();
-      if (message.data) session.writeInput(message.data, { fromUser: true });
+      if (message.data) session.writeInput(message.data, { fromUser: true })?.then(result => {
+        if (!result.ok) this.sendControlResult(socket, { type: 'input.failed', sessionId: session.id,
+          message: result.message || 'The session closed before the input could be delivered.' });
+      });
     }
     else if (message.type === 'resize') {
       session.resize(message.cols, message.rows);
@@ -1520,13 +1591,23 @@ class HeadlessServer {
       catch { sendJson(res, 503, { error: 'ui_version_unavailable' }); }
       return;
     }
-    if (pathname === '/api/tasks' || pathname === '/api/tasks/stop') {
+    if (pathname === '/api/tasks' || pathname === '/api/tasks/stop' || pathname === '/api/provider/models') {
       res.setHeader('Cache-Control', 'no-store');
       if (!isAllowedWebSocketOrigin(req.headers.origin, req.headers.host, this.host)
         || req.headers['sec-fetch-site'] === 'cross-site') {
         sendJson(res, 403, { error: 'origin_forbidden' }); return;
       }
-      if (pathname === '/api/tasks' && req.method === 'GET') {
+      if (pathname === '/api/provider/models' && req.method === 'GET') {
+        const id = new URL(req.url, 'http://localhost').searchParams.get('provider');
+        const provider = getProvider(id);
+        if (!provider || id === 'shell') return sendJson(res, 400, { error: 'unknown_provider' });
+        try {
+          const models = await providerModels(id, this.commands[id] || provider.command, this.providerOptions[id]);
+          sendJson(res, 200, { models });
+        } catch {
+          sendJson(res, 503, { error: 'models_unavailable' });
+        }
+      } else if (pathname === '/api/tasks' && req.method === 'GET') {
         const result = await this.taskManager.snapshot();
         if (!res.destroyed) sendJson(res, result.error ? 503 : 200, result);
       } else if (pathname === '/api/tasks/stop' && req.method === 'POST') {
@@ -1655,7 +1736,7 @@ class HeadlessServer {
     }
 
     try {
-      const payload = await readJson(req);
+      const payload = await readJson(req, match[2] === 'user' ? MAX_CONTROL_TEXT * 6 + 4096 : undefined);
       if (session.provider.acceptsHook && !session.provider.acceptsHook(session, match[2], payload)) {
         res.writeHead(204).end();
         return;
@@ -1664,6 +1745,7 @@ class HeadlessServer {
       // Clear the previous conversation before attaching this hook's new
       // transcript, or the clear handler would stop the new context monitor.
       session.handleHook(match[2], payload);
+      session.pendingSubmission?.observeHook?.(match[2], payload);
       const resumeMetadata = session.provider.resumeMetadata?.(payload);
       if (resumeMetadata) {
         session.recordResumeMetadata(resumeMetadata);

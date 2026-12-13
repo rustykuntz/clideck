@@ -11,6 +11,9 @@ const codexProvider = {
   ),
   command: 'codex',
   supportsAsk: true,
+  resetCommand: '/clear',
+  // Codex emits SessionStart(clear) lazily on the following user turn.
+  freshScreen: (lines, erased) => erased && screen.hasSettledPrompt(lines) && !screen.hasInputCommand(lines, '/clear'),
   closeInput: '/exit',
   closeSubmit(lines) {
     return screen.hasInputCommand(lines, '/exit') ? '\r' : '';

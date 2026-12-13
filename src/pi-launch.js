@@ -1,7 +1,6 @@
 const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('fs');
 const { tmpdir } = require('os');
 const { join, resolve } = require('path');
-const { pathToFileURL } = require('url');
 
 function piSessionsDirectory(env, home, cwd, args) {
   const option = name => {
@@ -22,7 +21,6 @@ function piSessionsDirectory(env, home, cwd, args) {
 }
 
 const EXTENSION_SOURCE = `
-import { taskPreview } from ${JSON.stringify(pathToFileURL(require.resolve('./task-preview')).href)};
 const env = globalThis.process?.env || {};
 const endpoint = (route) => new URL(\`/hooks/\${env.CLIDECK_NEXT_SESSION_ID}/\${route}\`, env.CLIDECK_URL || \`http://127.0.0.1:\${env.CLIDECK_NEXT_PORT}\`).href;
 
@@ -54,9 +52,9 @@ function contextUsage(ctx) {
   };
 }
 
-function finalText(messages = []) {
-  const assistant = [...messages].reverse().find((message) => message?.role === 'assistant');
-  return (assistant?.content || [])
+function messageText(message) {
+  if (typeof message?.content === 'string') return message.content.trim();
+  return (message?.content || [])
     .filter((part) => part?.type === 'text')
     .map((part) => part.text || '')
     .join('\\n')
@@ -64,8 +62,6 @@ function finalText(messages = []) {
 }
 
 export default function (pi) {
-  let task = '';
-  pi.on('before_agent_start', (event) => { task = taskPreview(event.prompt); });
   pi.on('session_start', async (_event, ctx) => {
     await post('session-start', metadata(ctx));
     const usage = contextUsage(ctx);
@@ -73,18 +69,21 @@ export default function (pi) {
     await post('idle', metadata(ctx));
   });
   pi.on('agent_start', async (_event, ctx) => {
-    const prompt = task;
-    task = '';
-    await post('start', { ...metadata(ctx), prompt });
+    await post('start', metadata(ctx));
   });
-  pi.on('message_end', async (_event, ctx) => {
+  pi.on('message_end', async ({ message }, ctx) => {
+    if (message.role === 'user') {
+      const text = messageText(message);
+      if (text) await post('user', { ...metadata(ctx), text });
+    }
     const usage = contextUsage(ctx);
     if (usage) await post('context', { context_usage: usage });
   });
   pi.on('agent_end', async (event, ctx) => {
     const usage = contextUsage(ctx);
     if (usage) await post('context', { context_usage: usage });
-    await post('stop', { ...metadata(ctx), last_assistant_message: finalText(event.messages) });
+    const assistant = [...event.messages].reverse().find(message => message?.role === 'assistant');
+    await post('stop', { ...metadata(ctx), last_assistant_message: messageText(assistant) });
   });
   pi.on('session_shutdown', async (_event, ctx) => {
     await post('session-end', metadata(ctx));

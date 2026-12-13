@@ -5,6 +5,7 @@ const geminiProvider = {
   id: 'gemini',
   command: 'gemini',
   supportsAsk: true,
+  resetCommand: '/clear',
   screen,
   streamsAgentTextFromScreen: false,
   requiresSessionStart: true,

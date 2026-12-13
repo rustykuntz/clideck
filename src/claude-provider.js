@@ -13,6 +13,7 @@ const claudeProvider = {
   ),
   command: 'claude',
   supportsAsk: true,
+  resetCommand: '/clear',
   closeInput: '\x04\x04',
   interruptInput: '\x1b',
   // Stop supplies the canonical reply; the screen remains preview/menu input, never final-message truth.

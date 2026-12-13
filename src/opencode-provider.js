@@ -11,6 +11,9 @@ const opencodeProvider = {
   ),
   command: 'opencode',
   supportsAsk: true,
+  resetCommand: '/new',
+  freshScreen: lines => lines.some(line => /Ask anything(?:…|\.\.\.)/i.test(line))
+    && lines.some(line => /tab agents\s+ctrl\+p commands/i.test(line)),
   screen,
   streamsAgentTextFromScreen: false,
   finalizeOnStop: true,

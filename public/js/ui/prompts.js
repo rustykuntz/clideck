@@ -175,6 +175,10 @@ export function pasteToTerminal(text, bracketed = true) {
 }
 
 function node(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+// Shared with the wake-settings prompt picker: the library's own ranking + highlighting, so both searches agree.
+export function searchSavedPrompts(prompts, filter) { return searchPrompts(prompts, filter); }
+export function highlightPromptText(text, q) { return highlight(text, q); }
+export { highlightPromptName };
 function highlight(text, q) {
   if (!q) return esc(text);
   const i = text.toLowerCase().indexOf(q);

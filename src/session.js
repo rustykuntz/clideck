@@ -7,6 +7,8 @@ const { migrateLegacyHooks } = require('./legacy-hooks');
 const { hasNonemptyFile, waitForNonemptyFile } = require('./transcript-file');
 const { augmentedPath } = require('./custom-command');
 const { nativeProfile } = require('./session-archive');
+const { wakeSettings, betweenWakes, autoClearAt, firstMessage } = require('./session-wake');
+const { resetBeforeWake } = require('./wake-reset');
 const { taskPreview } = require('./task-preview');
 
 const BRACKETED_PASTE_START = '\x1b[200~';
@@ -22,6 +24,10 @@ const COLORFGBG_BY_THEME = {
   light: '0;15',
   dark: '15;0',
 };
+
+function normalizePaste(text) {
+  return text.replace(/\r\n?/g, '\n').replace(/\x1b/g, '\\x1b');
+}
 
 function sessionEnvironment(launchEnv, sessionId, port, colorfgbg, serverUrl = `http://127.0.0.1:${port}`) {
   return {
@@ -60,8 +66,18 @@ class AgentSession extends EventEmitter {
     this.readAloud = options.readAloud === true;
     this.lastAgentAt = Number(options.lastAgentAt) || null;
     this.lastUserAt = Number(options.lastUserAt) || null;
+    Object.assign(this, wakeSettings(options));
+    this.wakeConfig = options.wakeConfig || (() => ({}));
+    const resumed = Boolean(options.providerOptions?.resumeHandle);
+    const wake = resumed ? options.wakeState : null;
+    this.freshConversation = resumed ? wake?.freshConversation === true : true;
+    const lastCompletion = this.lastAgentAt >= this.lastUserAt ? this.lastAgentAt : 0;
+    this.completedAt = resumed ? (wake?.completedAt ?? lastCompletion ?? 0) : 0;
+    this.wakeTokens = wake?.usedTokens ?? null;
+    this.awaitingNativeIdle = this.provider.id === 'antigravity';
     this.now = options.now || Date.now;
     this.userActivityUntil = 0;
+    this.autoClearTimer = null;
     this.pendingSubmission = null;
     this.colorfgbg = COLORFGBG_BY_THEME[options.theme];
     this.screen = new Screen(this.cols, this.rows);
@@ -71,6 +87,8 @@ class AgentSession extends EventEmitter {
     this.rawInputOrigin = '';
     this.recordedPromptIds = new Set();
     this.status = null;
+    this.stagedPrefix = '';
+    this.nativeDraftStarted = false;
     this.menu = [];
     this.menuContext = '';
     this.menuKey = JSON.stringify({ choices: [], context: '' });
@@ -106,6 +124,7 @@ class AgentSession extends EventEmitter {
     this.resumeTranscriptPath = '';
     this.contextUsage = undefined;
     this.model = null;
+    this.modelOverride = options.modelOverride || '';
     this.hookToken = randomUUID();
     this.activeHookTurn = '';
     this.observedCodexTurn = '';
@@ -166,6 +185,8 @@ class AgentSession extends EventEmitter {
       rows: this.rows,
       muted: this.muted,
       readAloud: this.readAloud,
+      ...wakeSettings(this),
+      modelOverride: this.modelOverride,
       live: true,
       bracketedPaste: this.bracketedPasteMode,
       projectId: this.projectId ?? null,
@@ -175,6 +196,67 @@ class AgentSession extends EventEmitter {
       ...(this.commandId && { commandId: this.commandId, label: this.commandLabel }),
       ...createdFields,
     });
+  }
+
+  pasteStartupPrompts(confirmedReset = false) {
+    if (!this.freshConversation || !this.promptIds.length || !this.provider.resetCommand
+      || !this.terminal || !this.sessionStarted || (!confirmedReset && !this.bracketedPasteMode) || !betweenWakes(this)) return;
+    const prefix = firstMessage(this, '');
+    if (!prefix) return;
+    this.freshConversation = false;
+    this.stagedPrefix = prefix;
+    this.saveWakeState();
+    this.paste(prefix);
+  }
+
+  scheduleAutoClear() {
+    clearTimeout(this.autoClearTimer);
+    if (!this.terminal || !betweenWakes(this) || this.nativeDraftStarted) return;
+    const deadline = autoClearAt(this);
+    if (!Number.isFinite(deadline)) return;
+    this.autoClearTimer = setTimeout(() => {
+      this.flushScreen();
+      if (!betweenWakes(this) || this.nativeDraftStarted || autoClearAt(this) > this.now()) return;
+      if (this.isUserTyping()) this.scheduleAutoClear();
+      else this.resetWithNativeInput([]);
+    }, Math.max(0, Math.max(deadline, this.userActivityUntil) - this.now()));
+    this.autoClearTimer.unref();
+  }
+
+  resetWithNativeInput(keys) {
+    return resetBeforeWake(this, () => {
+      this.pasteStartupPrompts(true);
+      for (const key of keys) this.writeInput(key, { fromUser: true });
+    }, keys);
+  }
+
+  paste(text) {
+    this.terminal.write(BRACKETED_PASTE_START + normalizePaste(text) + BRACKETED_PASTE_END);
+  }
+
+  saveWakeState() {
+    this.emit('wake-state', {
+      freshConversation: this.freshConversation,
+      completedAt: this.completedAt,
+      usedTokens: this.wakeTokens,
+    });
+  }
+
+  resetConversation(confirmed = true) {
+    this.stopContextMonitor();
+    this.contextTranscriptPathActive = '';
+    if (confirmed) {
+      this.resumeTranscriptPath = '';
+      this.resumeHandle = '';
+      this.emit('conversation-cleared');
+    }
+    this.freshConversation = confirmed;
+    this.stagedPrefix = '';
+    this.nativeDraftStarted = false;
+    this.completedAt = 0;
+    this.wakeTokens = null;
+    this.setContextUsage(null);
+    this.saveWakeState();
   }
 
   emitProtocol(type, fields = {}) {
@@ -229,7 +311,9 @@ class AgentSession extends EventEmitter {
     this.screen.write(data);
     this.analyzeScreen();
     this.settlePendingFinal();
+    this.pasteStartupPrompts();
     this.submitCloseIfReady();
+    this.pendingSubmission?.observeScreen?.(this.screen);
   }
 
   flushTerminalModes() {
@@ -257,8 +341,13 @@ class AgentSession extends EventEmitter {
       this.submitRetryTimer = null;
       if (this.pendingSubmission?.submitted) this.pendingSubmission = null;
     }
-    if (this.status === state) return;
+    const changed = this.status !== state;
     this.status = state;
+    if (state === 'idle') {
+      this.pasteStartupPrompts();
+      this.scheduleAutoClear();
+    }
+    if (!changed) return;
     this.emitProtocol('status', {
       state,
       model: this.model,
@@ -274,6 +363,9 @@ class AgentSession extends EventEmitter {
     ].join(':');
     if (signature(previous) === signature(usage)) return;
     this.contextUsage = usage;
+    this.wakeTokens = usage?.usedTokens ?? null;
+    this.saveWakeState();
+    this.scheduleAutoClear();
     if (this.status) this.emitProtocol('status', { state: this.status, contextUsage: usage });
   }
 
@@ -433,7 +525,12 @@ class AgentSession extends EventEmitter {
     this.pendingFinalText = '';
   }
 
-  finishTurn() {
+  finishTurn(completed = false) {
+    if (completed && this.turnOpen) {
+      this.completedAt = this.now();
+      this.freshConversation = false;
+      this.saveWakeState();
+    }
     this.pendingPromptEchoes = [];
     this.pendingFinal = false;
     this.finalizeTurn();
@@ -441,6 +538,8 @@ class AgentSession extends EventEmitter {
   }
 
   cancelTurn() {
+    this.completedAt = 0;
+    this.saveWakeState();
     this.endReply('The agent was interrupted.');
     this.pendingPromptEchoes = [];
     this.pendingFinal = false;
@@ -453,7 +552,7 @@ class AgentSession extends EventEmitter {
 
   settlePendingFinal() {
     if (!this.pendingFinal || !this.provider.screen.hasSettledPrompt(this.screen.lines())) return;
-    this.finishTurn();
+    this.finishTurn(true);
   }
 
   handleHook(route, payload = {}) {
@@ -464,9 +563,19 @@ class AgentSession extends EventEmitter {
     if (this.provider.id === 'codex' && this.observedCodexTurn && !turnId
         && (route === 'stop' || route === 'idle')) return;
     if (turnId && this.completedHookTurns.has(turnId)) return;
+    if (route === 'user') {
+      this.recordNativePrompt(payload);
+      return;
+    }
     // Codex can submit several prompts (including steering) within one turn.
     // Record those before the duplicate-start lifecycle guard.
     if (route === 'start') {
+      this.stagedPrefix = '';
+      this.nativeDraftStarted = false;
+      this.abortWakeReset('A task started before the conversation was cleared.');
+      this.freshConversation = false;
+      this.completedAt = 0;
+      this.saveWakeState();
       if (turnId && this.activeHookTurn && turnId !== this.activeHookTurn) this.currentTask = '';
       this.recordNativePrompt(payload);
       if (!this.provider.userText) this.updateTask(payload.prompt);
@@ -476,7 +585,8 @@ class AgentSession extends EventEmitter {
     this.setModel(this.provider.model?.(payload));
     if (route === 'context') {
       if (this.provider.id === 'antigravity') {
-        if (payload.agent_state === 'reviewing' || (payload.agent_state === 'idle' && !this.turnOpen)) this.setStatus('idle');
+        this.awaitingNativeIdle = payload.agent_state !== 'idle' || this.turnOpen;
+        if (payload.agent_state === 'reviewing' || !this.awaitingNativeIdle) this.setStatus('idle');
         if (this.turnOpen && ['working', 'tool_use'].includes(payload.agent_state)) this.setStatus('working');
       }
       const usage = this.provider.contextUsage?.(payload);
@@ -491,11 +601,15 @@ class AgentSession extends EventEmitter {
       return;
     }
     if (route === 'stop') {
+      // Antigravity sends Stop before it drains queued input. Only a subsequent
+      // idle status from the foreground conversation makes it safe to clear.
+      if (this.provider.id === 'antigravity') this.awaitingNativeIdle = true;
+      if (this.provider.id === 'gemini') this.wakeTokens = payload.wakeTokens ?? null;
       this.completeHookTurn(turnId);
       this.pendingFinalText = this.provider.finalText?.(payload) || '';
       this.analyzeScreen();
       if (this.provider.finalizeOnStop) {
-        this.finishTurn();
+        this.finishTurn(true);
         return;
       }
       this.pendingFinal = true;
@@ -511,17 +625,18 @@ class AgentSession extends EventEmitter {
     }
     if (route === 'session-start') {
       const source = String(payload.source || '').toLowerCase();
-      if (source === 'clear') {
+      if (source === 'clear' && this.provider.id === 'codex' && this.awaitingClearHook) {
+        this.awaitingClearHook = false;
+      } else if (source === 'clear' && !this.pendingSubmission?.reset) {
+        this.resetConversation();
         this.observedCodexTurn = '';
-        this.stopContextMonitor();
-        this.contextTranscriptPathActive = '';
-        this.setContextUsage(null);
         this.cancelTurn();
       }
       if (source !== 'compact') {
         this.sessionStarted = true;
         this.analyzeScreen();
         if (this.provider.id === 'codex' && !this.turnOpen) this.setStatus('idle');
+        this.pasteStartupPrompts();
       }
       return;
     }
@@ -592,6 +707,7 @@ class AgentSession extends EventEmitter {
   markUserActivity() {
     if (this.closed || !this.terminal) return;
     this.userActivityUntil = this.now() + USER_ACTIVITY_GRACE_MS;
+    if (this.pendingSubmission?.nativeInput) return;
     // Human edits also win after an automatic paste but before its delayed CR.
     // Never clear/reconstruct the native draft; tell the sender text was inserted.
     clearTimeout(this.submitTimer);
@@ -599,6 +715,10 @@ class AgentSession extends EventEmitter {
     this.submitTimer = this.submitRetryTimer = null;
     const pending = this.pendingSubmission;
     this.pendingSubmission = null;
+    if (pending?.reset) {
+      pending.resolve({ ok: false, error: 'delivery_interrupted', message: 'Input changed during the clear command. The wake message was held.' });
+      return;
+    }
     if (pending && !pending.submitted) {
       // This paste may now be edited or discarded, so it is no longer an
       // expected native submission. Do not let it block later echo matching.
@@ -609,21 +729,55 @@ class AgentSession extends EventEmitter {
     }
   }
 
-  sendPrompt(text, { fromUser = false, origin = 'agent', requestId = randomUUID() } = {}) {
+  abortWakeReset(message) {
+    if (!this.pendingSubmission?.reset) return;
+    this.pendingSubmission.resolve({ ok: false, error: 'delivery_interrupted', message });
+    this.pendingSubmission = null;
+  }
+
+  sendPrompt(text, { fromUser = false, requireIdle = false, origin = 'agent', requestId = randomUUID() } = {}) {
     const prompt = String(text || '').trim();
     if (!prompt || !this.terminal || this.closed) return false;
+    this.flushScreen();
+    const options = { origin: fromUser ? 'desktop' : origin, requestId };
+    const deliver = () => {
+      let message = prompt;
+      if (this.freshConversation && this.provider.resetCommand && this.promptIds.length) {
+        message = firstMessage(this, prompt);
+        this.freshConversation = false;
+        this.saveWakeState();
+      }
+      this.startPrompt(message, options);
+      return this.pendingSubmission.completion;
+    };
+    const pending = this.pendingSubmission;
+    if (pending?.reset) {
+      // An idle clear can already be in flight when the next message arrives.
+      if (pending.nativeInput?.length !== 0 || !betweenWakes(this, pending) || (!fromUser && this.isUserTyping())) return false;
+      pending.nativeInput = null;
+      pending.deliver = deliver;
+      return true;
+    }
+    if (requireIdle && !betweenWakes(this)) return false;
     if (fromUser) this.markUserActivity();
     else if (this.isUserTyping() || this.isSubmitting()) return false;
+    if (betweenWakes(this) && !this.nativeDraftStarted && autoClearAt(this) <= this.now()) {
+      resetBeforeWake(this, deliver);
+    } else {
+      deliver();
+    }
+    return true;
+  }
+
+  startPrompt(prompt, options) {
     this.endReply('Another request took over this turn.');
-    this.flushScreen();
     this.baselineCandidate = this.currentCandidate();
     this.currentTask = '';
     this.pendingFinal = false;
     this.pendingFinalText = '';
     this.turnOpen = true;
     this.lastUpdate = '';
-    this.submitPrompt(prompt, true, { origin: fromUser ? 'desktop' : origin, requestId });
-    return true;
+    this.submitPrompt(prompt, true, options);
   }
 
   steerPrompt(text) {
@@ -637,6 +791,11 @@ class AgentSession extends EventEmitter {
   }
 
   submitPrompt(prompt, retryWhenIdle, { origin = 'agent', requestId = randomUUID() } = {}) {
+    // Only the enclosing pair may terminate the paste. Clipboard and saved
+    // prompt text can both contain literal terminal escape sequences.
+    const textToPaste = prompt;
+    prompt = normalizePaste(this.stagedPrefix + prompt);
+    this.stagedPrefix = '';
     this.rawInputOrigin = '';
     let resolve;
     const completion = new Promise(done => { resolve = done; });
@@ -649,7 +808,7 @@ class AgentSession extends EventEmitter {
       if (this.pendingPromptEchoes.length > 32) this.pendingPromptEchoes.shift();
     }
     this.emitUserTurn(prompt, echo.at);
-    this.terminal.write(`${BRACKETED_PASTE_START}${prompt}${BRACKETED_PASTE_END}`);
+    this.paste(textToPaste);
     const delay = this.promptSubmitDelay(prompt.length);
     clearTimeout(this.submitTimer);
     clearTimeout(this.submitRetryTimer);
@@ -660,6 +819,11 @@ class AgentSession extends EventEmitter {
       if (!this.closed && this.pendingSubmission === pending) {
         pending.submitted = true;
         echo.submitted = true;
+        if (pending.newTurn) {
+          this.freshConversation = false;
+          this.completedAt = 0;
+          this.saveWakeState();
+        }
         if (this.turnOpen) this.updateTask(prompt);
         this.terminal.write('\r');
         pending.resolve({ ok: true });
@@ -681,6 +845,26 @@ class AgentSession extends EventEmitter {
     this.flushScreen();
     const input = String(data || '');
     if (input && !this.menu.length && !TERMINAL_REPORT.test(input)) {
+      if (fromUser && this.pendingSubmission?.nativeInput) {
+        if (input === '\x03' || input === '\x1b') this.abortWakeReset('You interrupted the clear. Type your next message in the terminal.');
+        else {
+          const keys = this.pendingSubmission.nativeInput;
+          keys.push(input);
+          return keys.length === 1 ? this.pendingSubmission.completion : undefined;
+        }
+      }
+      if (fromUser && betweenWakes(this) && !this.nativeDraftStarted && autoClearAt(this) <= this.now()
+          && (/^[^\x00-\x1f\x7f/]/u.test(input) || input.startsWith(BRACKETED_PASTE_START))) {
+        return this.resetWithNativeInput([input]).completion;
+      }
+      if (fromUser) {
+        if (this.nativeDraftStarted && this.completedAt && (input === '\r' || input === '\n')) {
+          this.completedAt = 0;
+          this.saveWakeState();
+        }
+        this.nativeDraftStarted = !['\r', '\n', '\x03', '\x1b'].includes(input);
+      }
+      if (fromUser) this.stagedPrefix = '';
       this.rawInputOrigin = fromUser ? 'desktop' : 'agent';
       if (input !== this.provider.interruptInput) this.endReply('Input changed in CliDeck. Check the conversation there.');
     }
@@ -689,9 +873,10 @@ class AgentSession extends EventEmitter {
     if (this.provider.id === 'codex' && !this.menu.length
       && (input === '\r' || input === '\n')
       && this.provider.screen.hasInputCommand(this.screen.lines(), '/clear')) {
-      this.stopContextMonitor();
-      this.contextTranscriptPathActive = '';
-      this.setContextUsage(null);
+      // The raw Enter has not reached the CLI yet. Preserve its recovery handle
+      // until the native hook supplies the replacement.
+      this.resetConversation(false);
+      this.awaitingClearHook = true;
     }
     if (this.provider.turnFromInput && !this.turnOpen && !this.menu.length
       && (input === '\r' || input === '\n')) {
@@ -735,6 +920,8 @@ class AgentSession extends EventEmitter {
       rows: this.rows,
       muted: this.muted,
       readAloud: this.readAloud,
+      ...wakeSettings(this),
+      modelOverride: this.modelOverride,
       live: true,
       model: this.model,
       bracketedPaste: this.bracketedPasteMode,
@@ -748,6 +935,7 @@ class AgentSession extends EventEmitter {
 
   recordResumeMetadata(metadata = {}) {
     const path = String(metadata.transcriptPath || '').trim();
+    if (metadata.handle) this.resumeHandle = metadata.handle;
     if (path) {
       this.resumeTranscriptPath = path;
       this.attachContextMonitor(path);
@@ -833,6 +1021,7 @@ class AgentSession extends EventEmitter {
     this.endReply('The session stopped before its reply was captured.');
     this.flushScreen();
     this.closed = true;
+    clearTimeout(this.autoClearTimer);
     this.pendingSubmission?.resolve({ ok: false, error: 'target_closed' });
     this.pendingSubmission = null;
     this.pendingPromptEchoes = [];

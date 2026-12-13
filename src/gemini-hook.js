@@ -14,6 +14,18 @@ process.stdin.on('data', (chunk) => {
   input += chunk;
 });
 process.stdin.on('end', () => {
+  // Gemini records the final request's actual token total in its native chat.
+  // Read it in the hook process so large transcripts never block the engine.
+  if (route === 'stop') {
+    try {
+      const payload = JSON.parse(input);
+      const chat = JSON.parse(require('fs').readFileSync(payload.transcript_path, 'utf8'));
+      const last = chat.messages.findLast(message => message.type === 'gemini');
+      if (Number.isSafeInteger(last?.tokens?.total)) {
+        input = JSON.stringify({ ...payload, wakeTokens: last.tokens.total });
+      }
+    } catch {}
+  }
   const request = requestHook(`/hooks/${sessionId}/${route}`, port, {
     method: 'POST',
     headers: {

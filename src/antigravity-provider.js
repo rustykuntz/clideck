@@ -14,9 +14,18 @@ const antigravityProvider = {
   ),
   command: 'agy',
   supportsAsk: true,
+  freshHandleHook: 'context',
+  resetCommand: '/clear',
   closeInput: '\x04',
   interruptInput: '\x1b',
-  screen,
+  screen: {
+    ...screen,
+    hasInputPrompt(lines) {
+      const tail = lines.slice(-12);
+      return screen.hasInputPrompt(tail) || (tail.some(line => /^\s*>($|\s)/.test(line))
+        && tail.some(line => /\? for shortcuts/i.test(line)));
+    },
+  },
   streamsAgentTextFromScreen: false,
   screenFinalFallback: false,
   finalizeOnStop: true,

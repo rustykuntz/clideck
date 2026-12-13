@@ -192,7 +192,8 @@ export function initTerminal() {
   // Anything else — keys, paste, cursor/device replies — passes untouched.
   term.onData((data) => {
     if (FOCUS_REPORTS.test(data)) return;
-    const s = store.active(); if (s && s.live !== false) send({ type: "input", sessionId: s.id, data });
+    const s = store.active(); if (!s || s.live === false) return;
+    send({ type: "input", sessionId: s.id, data });
   });
 
   scrollBtn = document.getElementById("scroll-btn");

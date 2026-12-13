@@ -12,14 +12,14 @@ for you to review as they go.
 
 *Projects and sessions on the left; the selected agent's terminal on the right.*
 
-## What’s new in 2.8
+## What’s new in 2.9
 
-* Move Claude Code and Codex conversations to another computer. Back up on the old machine, restore on the new one and resume the same conversation. Both machines need CliDeck 2.8.2 or newer.
+Give your reviewer the same instructions every time it starts a fresh conversation. Open the session menu, choose **Session settings** and pick your saved prompts in the order you want them. CliDeck puts them together with your first message.
 
-* Install a missing CLI agent from New Session or Settings, or copy its install command.
-* Follow team decisions and blockers in Project Pulse. See what each working agent is doing with `clideck agents`.
-* Start Antigravity CLI sessions and include Pi’s native transcripts in session archives.
-* Search saved prompts, download a conversation as text or Markdown, and preview files from outside the project folder.
+* Pick a model for one session without changing the others. Switch providers in the same place. The new provider starts fresh and your earlier conversations stay in CliDeck history.
+* Turn on automatic clearing for the sessions you want. At 65,000 tokens or more, CliDeck clears after 55 idle minutes. At 256,000 tokens, it clears when the task finishes. You can change that second number.
+* See your own messages in Pi conversation history when you type directly in the terminal.
+* Moving computers? The backup preview shows how many sessions you’re bringing over. If the original transcript is missing, you can still bring along the messages CliDeck recorded.
 
 ## Quick start
 

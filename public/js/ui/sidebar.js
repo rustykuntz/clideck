@@ -15,6 +15,7 @@ import { openFolderPicker } from "./folder-picker.js";
 import { openPromptLibrary } from "./prompts.js";
 import { openPulse, PULSE_ICON } from "./pulse.js";
 import { openProjectCreator } from "./project-creator.js";
+import { buildWakeSettings, wakeCaps, wakeSummary } from "./wake-settings.js";
 import { initDrag, wasDragging } from "./drag.js";
 import { startBounce } from "./bounce.js";
 import { openSettings } from "./settings.js";
@@ -111,6 +112,7 @@ export function initSidebar() {
   store.on("session:setProjectRejected", onSetProjectRejected);
   // a restart respawn failed — the store already flipped the row dormant; surface why.
   store.on("session:restartFailed", (id, msg) => toast.error({ id: "restart:" + id, title: "Restart failed", body: msg || "The session could not be restarted." }));
+  store.on("session:updateRejected", (id, msg) => toast.error({ id: "settings:" + id, title: "Session settings unchanged", body: msg }));
   // config.projects changed (create / rename / recolour / reorder / delete cascade) → reconcile project groups.
   store.on("config", reconcileProjects);
   store.on("config", () => { refreshFaces(); if (pickerRefresh) pickerRefresh(); });   // faces + picker visibility follow config immediately
@@ -763,6 +765,7 @@ function renderChrome() {
 let pickerHandle = null;    // open menu handle (null when closed)
 let pickerCtx = null;       // { anchor, mode } of the open picker — for same-button toggle + reject re-open
 let pickerRefresh = null;   // re-renders the open picker's provider rows on an availability change (else null)
+let pickerWake = null;      // the open picker's wake-settings editor (disposed on close)
 let pendingCreate = null;   // last submitted create — kept so a name-conflict reject can re-open with its values + error
 const NO_PROJECT = "__none__";
 const PATH_PLACEHOLDER = "path/to/folder — blank = default";
@@ -874,11 +877,30 @@ function buildPickerForm(ctl, mode, opts = {}) {
   form.appendChild(nameWrap);
   const errEl = h("div", "pv-error"); errEl.textContent = opts.errorMsg || ""; errEl.style.display = opts.errorMsg ? "" : "none";   // rose inline error (v1 creator.js:232)
   form.appendChild(errEl);
+  // Wake options — saved prompts + auto-clear. Collapsed to one quiet row: most sessions never need them, and the
+  // agent list below must stay one glance away. Opens by itself when re-shown with choices (a rejected create).
+  const wake = buildWakeSettings(opts.wake || {}, { idPrefix: "pvw", onChange: () => syncWake() });
+  pickerWake = wake;
+  const wakeWrap = h("div", "pv-wake");
+  const wakeBtn = h("button", "pv-wake-toggle"); wakeBtn.type = "button";
+  const wakeSum = h("span", "pv-wake-sum");
+  wakeBtn.append(h("span", "pv-wake-t", "Wake options"), wakeSum,
+    h("span", "pv-wake-chev", '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>'));
+  const wakeBody = h("div", "pv-wake-body"); wakeBody.id = "pv-wake-body";
+  wakeBtn.setAttribute("aria-controls", wakeBody.id);
+  wakeBody.append(wake.el);
+  wakeWrap.append(wakeBtn, wakeBody);
+  const setWakeOpen = (open) => { wakeWrap.classList.toggle("open", open); wakeBtn.setAttribute("aria-expanded", open ? "true" : "false"); wakeBody.hidden = !open; };
+  const syncWake = () => { wakeSum.textContent = wakeSummary(wake.read().value) || "Off"; };
+  wakeBtn.addEventListener("click", () => { const open = !wakeWrap.classList.contains("open"); setWakeOpen(open); if (open) setTimeout(() => wake.focus(), 0); });
+  setWakeOpen(!!opts.wakeOpen);
+  syncWake();
+  form.appendChild(wakeWrap);
   form.appendChild(h("div", "cap pv-cap", "Agent"));
   const optsEl = h("div", "pv-opts");
   form.appendChild(optsEl);
 
-  const fields = { projectSelect, pathInput, nameInput, errEl };
+  const fields = { projectSelect, pathInput, nameInput, errEl, wake, openWake: () => setWakeOpen(true) };
   const onSpawn = (provider, commandId) => spawnFromPicker(ctl, mode, fields, provider, commandId);
   renderProviderOpts(optsEl, onSpawn);
   pickerRefresh = () => renderProviderOpts(optsEl, onSpawn);   // live-refresh on availability change while open
@@ -923,11 +945,18 @@ function spawnFromPicker(ctl, mode, fields, provider, commandId) {
       projectId = project.id;
     }
   }
+  // Wake settings go only to agents that can use them; an invalid token floor blocks only an agent it applies to.
+  const { value: wakeValue, error: wakeError } = fields.wake.read();
+  const caps = wakeCaps({ provider, commandId });
+  if (wakeError && caps.autoClear && wakeValue.autoClear) { fields.openWake(); fields.errEl.textContent = wakeError; fields.errEl.style.display = ""; return; }
+  const wake = {};
+  if (caps.prompts && wakeValue.promptIds.length) wake.promptIds = wakeValue.promptIds;
+  if (caps.autoClear && wakeValue.autoClear) { wake.autoClear = true; wake.autoClearMinTokens = wakeValue.autoClearMinTokens; }
   const name = limitSessionName(fields.nameInput.value.trim()) || randomName();   // §L: a calm "Adjective Animal" default when none typed
   const anchor = pickerCtx && pickerCtx.anchor;
-  createSession(provider, cwd, name, projectId, commandId);   // project group's + spawns straight into it
+  createSession(provider, cwd, name, projectId, commandId, wake);   // project group's + spawns straight into it
   if (provider) { try { localStorage.setItem(MRU_KEY, provider); } catch {} }   // §L: MRU tracks built-ins only
-  pendingCreate = { anchor, mode, cwd: cwd || "", provider, commandId, rawName: fields.nameInput.value, rawPath: fields.pathInput ? fields.pathInput.value : "", projectChoice };
+  pendingCreate = { anchor, mode, cwd: cwd || "", provider, commandId, rawName: fields.nameInput.value, rawPath: fields.pathInput ? fields.pathInput.value : "", projectChoice, wake: wakeValue, wakeOpen: !!wakeSummary(wakeValue) };
   ctl.close();   // success closes; a name-conflict re-opens via onCreateRejected
 }
 // Re-open a rejected create with its inputs intact. Name conflicts are broadcast;
@@ -940,7 +969,7 @@ function onCreateRejected(msg, err) {
   toast.error({ title: nameConflict ? "Name taken" : err?.code === "folder_not_found" ? "Folder not found" : "Couldn't start session", body: msg,
     id: nameConflict ? "name-conflict" : "session-create", ...(nameConflict ? {} : { duration: 0 }) });
   if (!p.anchor || !p.anchor.isConnected) return;               // its + button is gone (group removed) — nothing to re-anchor
-  openPicker(p.anchor, p.mode, { errorMsg: msg, rawName: p.rawName, rawPath: p.rawPath, projectChoice: p.projectChoice, focusName: nameConflict });
+  openPicker(p.anchor, p.mode, { errorMsg: msg, rawName: p.rawName, rawPath: p.rawPath, projectChoice: p.projectChoice, focusName: nameConflict, wake: p.wake, wakeOpen: p.wakeOpen });
 }
 function openPicker(anchor, mode, opts = {}) {
   pendingCreate = null;
@@ -949,7 +978,7 @@ function openPicker(anchor, mode, opts = {}) {
   pickerHandle = openMenu(anchor, [{ render: (ctl) => buildPickerForm(ctl, mode, opts) }], {
     align: "end", className: "menu-form", returnFocus: anchor,
     pointerReturnFocus: terminalFocusTarget(), sourceEvent: opts.sourceEvent,
-    onClose: () => { pickerHandle = null; pickerCtx = null; pickerRefresh = null; },
+    onClose: () => { pickerHandle = null; pickerCtx = null; pickerRefresh = null; if (pickerWake) { pickerWake.dispose(); pickerWake = null; } },
   });
 }
 function hidePicker() { if (pickerHandle) pickerHandle.close(); }

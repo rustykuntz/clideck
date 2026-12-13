@@ -106,6 +106,16 @@ function applySessionTelemetry(session, event) {
   if (hasOwn(event, "lastUserAt")) session.lastUserAt = epochMs(event.lastUserAt);
   if (hasOwn(event, "model")) session.model = modelName(event.model);
 }
+// Per-session wake settings (session.created rows only). Absent keys leave the current value, so an older engine
+// that does not send them cannot wipe what a newer one said.
+function promptIdList(value) { return Array.isArray(value) ? value.filter((id) => typeof id === "string" && id) : []; }
+function applyWakeSettings(session, event) {
+  if (event.provider) session.provider = event.provider;
+  if (hasOwn(event, "modelOverride")) session.modelOverride = event.modelOverride || "";
+  if (hasOwn(event, "promptIds")) session.promptIds = promptIdList(event.promptIds);
+  if (hasOwn(event, "autoClear")) session.autoClear = event.autoClear === true;
+  if (hasOwn(event, "autoClearMinTokens")) session.autoClearMinTokens = Number.isInteger(event.autoClearMinTokens) && event.autoClearMinTokens > 0 ? event.autoClearMinTokens : null;
+}
 
 // A restart or a resume is a NEW PROCESS behind the same row, so the status, the menu it was showing, the work
 // clock, the context it had filled and the model it was running all describe something that no longer exists.
@@ -125,6 +135,7 @@ function makeSession(ev) {
   return {
     id: ev.sessionId, cwd: ev.cwd || "", pid: ev.pid, order: order++,
     provider: ev.provider || "claude-code",   // graceful vs a committed engine w/o provider
+    modelOverride: ev.modelOverride || "",
     commandId: ev.commandId || "",             // custom-command sessions: config.commands id (drives the row icon, §A)
     commandLabel: ev.label || "",              // the command's label (snapshot carries it as `label`)
     live: ev.live !== false,                   // dormant (engine restarted, PTY gone) => false
@@ -136,6 +147,9 @@ function makeSession(ev) {
     readAloud: ev.readAloud === true,          // per-session automatic read-aloud (engine-persisted, default off)
     bracketedPaste: typeof ev.bracketedPaste === "boolean" ? ev.bracketedPaste : null,
     workStartedAt: 0,
+    // Wake settings (engine-persisted): ordered saved-prompt ids, opt-in auto-clear and its token floor.
+    promptIds: promptIdList(ev.promptIds), autoClear: ev.autoClear === true,
+    autoClearMinTokens: Number.isInteger(ev.autoClearMinTokens) && ev.autoClearMinTokens > 0 ? ev.autoClearMinTokens : null,
     // When the terminal last produced output: the ENGINE's stamp (persistence.js `lastActive`, epoch ms, null
     // when it sent none), advanced by LIVE output only — never by a replay, a status or a rename. It is only the
     // row's fallback for a session that has never had a message (see lastMessageAt): a TUI repaints its screen
@@ -218,6 +232,7 @@ function applyEvent(ev) {
     case "content.closed": emit("content:closed", ev); return;   // {sessionId,contentId} — the engine dropped an asset; every client retires that tab, and NONE answers back
     case "content.resolve.result": emit("content:resolved", ev); return;   // requester-only {sessionId, resolved:{candidate: absPath|null}}
     case "prompt.show": emit("prompt:show", ev); return;     // {sessionId,promptId,annotate:{contentId,url,name}} — a blocked agent asks
+    case "prompt.result": emit("prompt:result", ev); return;   // requester-only {sessionId,requestId,success,error?} — the wake composer's submit ack
     case "prompt.resolved": emit("prompt:resolved", ev); return;   // {promptId} — answered/timed-out/session-closed; ALWAYS dismiss the card in every client
     case "upload.done": emit("upload:done", ev); return;     // {sessionId,name,path,...} — a raw upload landed
     case "project.open.result": emit("project:openResult", ev); return;   // requester-only {cwd,success,fallback}
@@ -257,7 +272,7 @@ function applyEvent(ev) {
       if (known) {
         if (respawned(known, ev)) resetProcessState(known);
         known.live = ev.live !== false; known.pid = ev.pid; known.name = ev.name || "";
-        applySessionTelemetry(known, ev);
+        applySessionTelemetry(known, ev); applyWakeSettings(known, ev);
         known.lastActive = engineActive(ev) || known.lastActive;
         known.muted = ev.muted === true; known.readAloud = ev.readAloud === true;
         if (typeof ev.bracketedPaste === "boolean") known.bracketedPaste = ev.bracketedPaste;
@@ -270,6 +285,8 @@ function applyEvent(ev) {
       if (op === "content.open") emit("content:openFailed", ev.sessionId, ev.error);
       else if (op.endsWith("setProject")) emit("session:setProjectRejected", ev.sessionId, ev.error);   // name_conflict | unknown_project
       else if (op.endsWith("rename")) emit("session:renameRejected", ev.sessionId, ev.error.value || "");
+      else if (op === "session.update") emit("session:updateRejected", ev.sessionId, ev.error.message || "");   // wake settings refused → the settings modal says so
+      else if (op === "prompt") emit("session:promptRejected", ev.sessionId, ev.error);   // a composer submit refused before any prompt.result
       else if (op.endsWith("restart")) emit("session:restartFailed", ev.sessionId, ev.error.message || "");   // respawn failed → row already went dormant above
       else { pendingLocalCreate = false; emit("session:createRejected", ev.error.message || "That name is already taken in this project.", ev.error); }   // our create bounced → disarm the focus one-shot
       return;
@@ -279,7 +296,7 @@ function applyEvent(ev) {
     else {   // same id re-broadcast — resume flip (live/pid), rename (name), mute, or setProject; update IN PLACE, keep history/buffer/unread
       if (respawned(known, ev)) resetProcessState(known);
       known.live = ev.live !== false; known.pid = ev.pid; known.name = ev.name || "";
-      applySessionTelemetry(known, ev);
+      applySessionTelemetry(known, ev); applyWakeSettings(known, ev);
       known.lastActive = engineActive(ev) || known.lastActive;
       known.muted = ev.muted === true;   // mute toggles arrive as a session.created re-broadcast
       known.readAloud = ev.readAloud === true;   // so do read-aloud toggles

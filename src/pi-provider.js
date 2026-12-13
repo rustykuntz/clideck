@@ -11,6 +11,8 @@ const piProvider = {
   ),
   command: 'pi',
   supportsAsk: true,
+  freshHandleHook: 'idle',
+  resetCommand: '/new',
   closeInput: '\x04',
   screen,
   streamsAgentTextFromScreen: false,
@@ -22,6 +24,9 @@ const piProvider = {
   },
   finalText(payload) {
     return String(payload.last_assistant_message || '').trim();
+  },
+  userText(payload) {
+    return typeof payload.text === 'string' ? payload.text.trim() : '';
   },
   resumeMetadata(payload) {
     const transcriptPath = String(payload.transcript_path || '').trim();

@@ -446,7 +446,9 @@ class AgentSession extends EventEmitter {
       if (menu.choices.length) this.setStatus('idle');
     }
 
-    if (this.sessionStarted && this.status === null && hasInputPrompt(lines)) {
+    // A fresh Claude Code session shows a suggestion in its empty input box.
+    if (this.sessionStarted && this.status === null
+      && (hasInputPrompt(lines) || this.provider.screen.hasFreshPrompt?.(lines))) {
       this.setStatus('idle');
     }
 

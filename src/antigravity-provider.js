@@ -20,6 +20,8 @@ const antigravityProvider = {
   interruptInput: '\x1b',
   screen: {
     ...screen,
+    // Claude Code's startup suggestion check is not known to fit Antigravity.
+    hasFreshPrompt: undefined,
     hasInputPrompt(lines) {
       const tail = lines.slice(-12);
       return screen.hasInputPrompt(tail) || (tail.some(line => /^\s*>($|\s)/.test(line))

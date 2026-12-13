@@ -104,6 +104,17 @@ function hasInputPrompt(lines) {
   return lines.slice(-8).some((line) => /^\s*[❯›](?:\s|\u00a0)*$/u.test(line));
 }
 
+// A fresh Claude Code session's input box: an empty prompt, or Claude Code's
+// suggestion in the empty box (for example: Try "refactor <filepath>"), with
+// the box's rule lines directly above and below. Only used before a session
+// has a status, so typed or echoed text elsewhere is not mistaken for it.
+function hasFreshPrompt(lines) {
+  const rows = lines.slice(-12);
+  const rule = (line) => /^\s*─{10,}\s*$/u.test(line || '');
+  return rows.some((line, index) => /^\s*[❯›](?:\s|\u00a0)*(?:Try "[^"]*"\s*)?$/u.test(line)
+    && rule(rows[index - 1]) && rule(rows[index + 1]));
+}
+
 function hasSettledPrompt(lines) {
   const tail = lines.slice(-12);
   return hasInputPrompt(tail)
@@ -117,5 +128,6 @@ module.exports = {
   detectMenuDetails: menu.detectMenuDetails,
   stripMenu: menu.stripMenu,
   hasInputPrompt,
+  hasFreshPrompt,
   hasSettledPrompt,
 };

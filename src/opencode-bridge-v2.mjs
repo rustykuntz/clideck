@@ -1,7 +1,9 @@
-// CliDeck bridge for OpenCode 2.x. CliDeck copies this file to <launch dir>/bridge/index.js
-// and lists that folder under `plugins` with { url, sessionId, nativeSessionId } as options.
-// It reports the native session ID, turn start/stop, the final text and context usage to
-// CliDeck's /hooks/<session>/<route> endpoint.
+// CliDeck bridge for OpenCode 2.x. CliDeck copies this file to <launch dir>/bridge/index.js,
+// next to task-preview.js, and lists that folder under `plugins` with { url, sessionId,
+// nativeSessionId } as options. It reports the native session ID, the prompt, turn start/stop,
+// the final text and context usage to CliDeck's /hooks/<session>/<route> endpoint.
+
+import { taskPreview } from './task-preview.js';
 
 const TERMINAL = new Set([
   'session.execution.succeeded',
@@ -22,6 +24,7 @@ export default {
     let currentModel = null;
     const topLevel = new Map();
     const windows = new Map();
+    const pendingTasks = new Map();
     const controller = new AbortController();
 
     // Hooks go out in order, but the event loop never waits for CliDeck.
@@ -86,6 +89,18 @@ export default {
         if (!data.parentID && sessionID !== primarySession) adopt(sessionID);
         return;
       }
+      // A prompt is queued just before the run it starts, and before a switched-to
+      // conversation is adopted. One delivered into a run already under way starts nothing.
+      if (event.type === 'session.inbox.enqueued') {
+        if (data.item?.type === 'user') {
+          pendingTasks.set(sessionID, { id: data.inboxID, prompt: taskPreview(data.item.payload?.text) });
+        }
+        return;
+      }
+      if (event.type === 'session.inbox.delivered' || event.type === 'session.inbox.cancelled') {
+        if (pendingTasks.get(sessionID)?.id === data.inboxID) pendingTasks.delete(sessionID);
+        return;
+      }
       if (sessionID !== primarySession) {
         // Switching to another existing conversation shows up as its first run.
         if (event.type !== 'session.execution.started' || !(await isTopLevel(sessionID))) return;
@@ -94,7 +109,9 @@ export default {
 
       if (event.type === 'session.execution.started') {
         latestText = '';
-        post('start', { session_id: sessionID });
+        const prompt = pendingTasks.get(sessionID)?.prompt || '';
+        pendingTasks.delete(sessionID);
+        post('start', { session_id: sessionID, prompt });
       } else if (event.type === 'session.step.started') {
         currentModel = data.model || currentModel;
       } else if (event.type === 'session.text.ended') {

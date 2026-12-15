@@ -61,10 +61,25 @@ function browserPrefs(value = {}) {
   }
   return result;
 }
+const { wakeSettings, validWakeSettings } = require('./session-wake');
+const { validModel } = require('./session-model');
+
 function sessionDefinition(v) {
   requireValid(object(v) && id(v.id) && id(v.provider) && text(v.cwd) && v.cwd.length > 0,
     'Invalid session in backup.');
-  const out = { id: v.id, provider: v.provider, cwd: v.cwd };
+  requireValid(validWakeSettings(v), 'Invalid session wake settings in backup.');
+  const out = { id: v.id, provider: v.provider, cwd: v.cwd, ...wakeSettings(v) };
+  if (v.modelOverride !== undefined) {
+    requireValid(validModel(v.modelOverride), 'Invalid session model in backup.');
+    out.modelOverride = v.modelOverride;
+  }
+  if (v.wakeState !== undefined) {
+    const state = v.wakeState;
+    requireValid(object(state) && typeof state.freshConversation === 'boolean'
+      && Number.isSafeInteger(state.completedAt) && state.completedAt >= 0
+      && (state.usedTokens === null || (Number.isSafeInteger(state.usedTokens) && state.usedTokens >= 0)));
+    out.wakeState = { freshConversation: state.freshConversation, completedAt: state.completedAt, usedTokens: state.usedTokens };
+  }
   for (const key of ['name', 'resumeHandle', 'transcriptPath', 'commandLabel', 'createdAt', 'lastActive']) {
     if (v[key] !== undefined) {
       requireValid(text(v[key]));
@@ -75,10 +90,10 @@ function sessionDefinition(v) {
     if (v[key] !== undefined && v[key] !== null) requireValid(id(v[key]));
     if (v[key] !== undefined) out[key] = v[key];
   }
-  for (const key of ['cols', 'rows', 'lastAgentAt']) {
+  for (const key of ['cols', 'rows', 'lastAgentAt', 'lastUserAt']) {
     if (v[key] !== undefined) {
       requireValid(typeof v[key] === 'number' && Number.isFinite(v[key]) && v[key] >= 0);
-      if (key !== 'lastAgentAt') requireValid(Number.isInteger(v[key]) && v[key] > 0 && v[key] <= 1000);
+      if (key === 'cols' || key === 'rows') requireValid(Number.isInteger(v[key]) && v[key] > 0 && v[key] <= 1000);
       out[key] = v[key];
     }
   }
@@ -205,8 +220,7 @@ function previewBackup(server, input) {
   };
 }
 
-function restoreBackup(server, input, selection) {
-  const backup = parseBackup(input);
+function validateSelection(backup, selection) {
   requireValid(object(selection), 'Choose what to restore.');
   for (const key of ['settings', 'projects', 'sessions']) {
     requireValid(Array.isArray(selection[key]) && selection[key].every((v) => text(v, 100)));
@@ -214,6 +228,11 @@ function restoreBackup(server, input, selection) {
     requireValid(selection[key].every((v) => available.includes(v)), 'Selection is not in this backup.');
   }
   requireValid(Object.values(selection).some((v) => Array.isArray(v) && v.length), 'Choose what to restore.');
+}
+
+function restoreBackup(server, input, selection) {
+  const backup = parseBackup(input);
+  validateSelection(backup, selection);
   const before = server.configStore.get();
   const config = copy(before);
   const browser = {};
@@ -235,13 +254,18 @@ function restoreBackup(server, input, selection) {
   const projectIds = new Set([...selection.projects, ...sessions.map((s) => s.projectId)]);
   const projects = backup.projects.filter((p) => projectIds.has(p.id) && !(config.projects || []).some((v) => v.id === p.id));
   config.projects = [...(config.projects || []), ...projects];
-  // A session's custom command and custom terminal theme are dependencies, not extra checkboxes.
+  // Bring the restored session's linked resources along with its definition.
   for (const session of sessions) {
     if (session.projectId && !config.projects.some((p) => p.id === session.projectId)) session.projectId = null;
     if (session.commandId && !(config.commands || []).some((c) => c.id === session.commandId)) {
       const command = backup.settings.agents?.config.commands?.find((c) => c.id === session.commandId);
       if (command) config.commands = [...(config.commands || []), command];
       else warnings.push(`The CLI agent for ${session.name || session.id} is missing. This session was restored stopped and cannot resume until its command is available.`);
+    }
+    for (const id of session.promptIds) {
+      if (config.prompts.some(prompt => prompt.id === id)) continue;
+      const prompt = backup.settings.prompts?.config.prompts?.find(prompt => prompt.id === id);
+      if (prompt) config.prompts.push(prompt);
     }
     const theme = backup.sessionThemes[session.id];
     if (theme) {
@@ -270,4 +294,4 @@ function restoreBackup(server, input, selection) {
   };
 }
 
-module.exports = { MAX_BACKUP_BYTES, createBackup, parseBackup, previewBackup, restoreBackup };
+module.exports = { MAX_BACKUP_BYTES, createBackup, parseBackup, previewBackup, restoreBackup, validateSelection };

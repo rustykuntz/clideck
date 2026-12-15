@@ -28,8 +28,16 @@ let current = null;
 export function closeMenu() { if (current) current.dismiss(false); }
 export function isMenuOpen() { return !!current; }   // so a host (e.g. the settings modal) can defer its own Escape to the menu
 
+// Highest z-index among the anchor's ancestors: the layer (overlay/modal) the trigger is drawn in.
+function anchorLayer(el) {
+  let z = 0;
+  for (let n = el; n && n !== document.body; n = n.parentElement) { const v = parseInt(getComputedStyle(n).zIndex, 10); if (v > z) z = v; }
+  return z;
+}
+
 export function openMenu(anchor, items, opts = {}) {
   closeMenu();
+  const modalBelow = document.body.classList.contains("cd-modal-open");
 
   const isPoint = !(anchor && anchor.nodeType === 1);
   const keyboardReturnFocus = opts.returnFocus || (isPoint ? null : anchor);
@@ -162,7 +170,9 @@ export function openMenu(anchor, items, opts = {}) {
   // A modal the menu itself spawned (the folder picker, opened from a form popover's Browse) sits ON TOP —
   // while it's up, the menu must ignore Escape / outside-click / scroll so the modal owns dismissal and the
   // menu stays open behind it. The modal toggles document.body.cd-modal-open for its lifetime.
-  function modalOpen() { return document.body.classList.contains("cd-modal-open"); }
+  // A menu opened FROM a modal (History's Download) lives inside it: the modal was already there, so it must not
+  // silence the menu's own Escape / outside-click, or Escape fell through to the modal and left the menu orphaned.
+  function modalOpen() { return !modalBelow && document.body.classList.contains("cd-modal-open"); }
 
   function onKey(e) {
     if (modalOpen()) return;
@@ -231,6 +241,11 @@ export function openMenu(anchor, items, opts = {}) {
 
   const handle = { dismiss };
   current = handle;
+  // Stack above whatever layer the anchor lives in: a menu opened from a modal (History z 610, Settings 150)
+  // was drawn UNDER it at the base z 60 — invisible, yet holding focus, so the trigger looked dead. A modal the
+  // menu spawns later (folder picker) is still a higher layer than the menu's own.
+  const layer = isPoint ? 0 : anchorLayer(anchor);
+  if (layer >= 60) root.style.zIndex = String(layer + 1);
   render(items);
   document.body.appendChild(root);
   position();

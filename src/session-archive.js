@@ -4,6 +4,7 @@ const { join, resolve, relative, basename } = require('path');
 const { homedir } = require('os');
 const { randomUUID, createHash } = require('crypto');
 const { ArchiveSource } = require('./archive-source');
+const { piSessionsDirectory } = require('./pi-launch');
 const { ENGINE_BUILD_VERSION } = require('./build-version');
 
 const MAX_QUEUE_BYTES = 32 * 1024 * 1024;
@@ -16,10 +17,11 @@ function folder(name, id) {
   return `${label}--${createHash('sha256').update(String(id)).digest('hex').slice(0, 16)}`;
 }
 
-function nativeProfile(provider, env, cwd) {
+function nativeProfile(provider, env, cwd, args = []) {
   const home = env.HOME || env.USERPROFILE || homedir();
   if (provider === 'claude-code') return resolve(cwd, env.CLAUDE_CONFIG_DIR || join(home, '.claude'));
   if (provider === 'codex') return resolve(cwd, env.CODEX_HOME || join(home, '.codex'));
+  if (provider === 'pi') return piSessionsDirectory(env, home, cwd, args);
   return ''; // Other providers still contribute their existing hook/lifecycle data.
 }
 
@@ -198,14 +200,14 @@ class SessionArchive {
     }, Buffer.byteLength(raw));
   }
 
-  hook(session, route, payload, metadata = {}) {
+  hook(session, route, payload, metadata) {
     const raw = JSON.stringify(payload);
     const at = this.now();
     this.enqueue(async () => {
       let run = this.runs.get(session);
       if (!run) return;
-      const handle = String(metadata.handle || '');
-      const path = String(metadata.transcriptPath || '');
+      const handle = String(metadata?.handle || '');
+      const path = String(metadata?.transcriptPath || '');
       const clear = route === 'session-start' && payload.source === 'clear';
       const changed = (handle && run.nativeId && handle !== run.nativeId)
         || (path && run.transcriptPath && path !== run.transcriptPath);

@@ -10,6 +10,15 @@ const { augmentedPath } = require('./custom-command');
 // session runs never swaps the plugin under it.
 const V1_BRIDGE = join(__dirname, 'opencode-bridge-v1.mjs');
 const V2_BRIDGE = join(__dirname, 'opencode-bridge-v2.mjs');
+const TASK_PREVIEW = join(__dirname, 'task-preview.js');
+
+// Both bridges import './task-preview.js', so it is copied next to them.
+function copyBridge(source, dir, name) {
+  const target = join(dir, name);
+  copyFileSync(source, target);
+  copyFileSync(TASK_PREVIEW, join(dir, 'task-preview.js'));
+  return target;
+}
 
 // OpenCode 2.x subcommands, from `opencode --help` in 2.4.6. Launching
 // one of these is not an interactive session, so CliDeck adds neither a server nor a
@@ -87,13 +96,13 @@ function firstPositional(args) {
   return '';
 }
 
-// The arguments OpenCode itself receives. For a custom command such as
-// `npx opencode-ai@2 --auto`, the wrapper's own arguments up to and including the
-// OpenCode package are not OpenCode's and must not be read as OpenCode flags.
 // The OpenCode package or program inside a wrapper command: `opencode`,
 // `opencode-ai`, `opencode-ai@1.4.2` or a path ending in `/opencode`.
 const PACKAGE_RE = /(?:^|[/@])opencode(?:-ai)?(?:@|$)/i;
 
+// The arguments OpenCode itself receives. For a custom command such as
+// `npx opencode-ai@2 --auto`, the wrapper's own arguments up to and including the
+// OpenCode package are not OpenCode's and must not be read as OpenCode flags.
 function openCodeArgs(command, commandArgs, extraArgs) {
   const wrapper = commandArgs.map(String);
   const providerArgs = extraArgs.map(String).slice(wrapper.length);
@@ -130,8 +139,7 @@ function writeLaunchConfig(dir, fields, agentGuide) {
 // OpenCode 1.x: a single-file plugin under `plugin`, routed through the environment.
 function createLegacyLaunch({ command, port, sessionId, resumeHandle, agentGuide }) {
   const dir = mkdtempSync(join(tmpdir(), 'clideck-next-opencode-'));
-  const pluginPath = join(dir, 'bridge.js');
-  copyFileSync(V1_BRIDGE, pluginPath);
+  const pluginPath = copyBridge(V1_BRIDGE, dir, 'bridge.js');
   const configPath = writeLaunchConfig(dir, { plugin: [pathToFileURL(pluginPath).href] }, agentGuide);
   return {
     command,
@@ -171,7 +179,7 @@ function createOpenCodeLaunch({
   const dir = mkdtempSync(join(tmpdir(), 'clideck-next-opencode-'));
   const pluginDir = join(dir, 'bridge');
   mkdirSync(pluginDir, { mode: 0o700 });
-  copyFileSync(V2_BRIDGE, join(pluginDir, 'index.js'));
+  copyBridge(V2_BRIDGE, pluginDir, 'index.js');
   const configPath = writeLaunchConfig(dir, {
     plugins: [{
       package: pluginDir,

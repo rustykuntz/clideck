@@ -7,6 +7,13 @@ Updating npm does not replace a process that is already running.
 Requires Node.js 22.12 or newer. The default address is **http://127.0.0.1:4000**.
 `--port` takes precedence over `CLIDECK_PORT`, then `PORT`, then the default.
 
+## Moving Claude Code and Codex sessions in 2.8.2
+
+Update and restart CliDeck on both computers. Make a new backup on the old one,
+restore its ZIP on the new one, and select the Claude and Codex sessions you want to resume.
+If you already restored a JSON backup or an earlier ZIP, select the same sessions again to add their
+missing conversations. Transfer your project folders separately.
+
 ## Plugins and phone messaging in 2.7.0
 
 **Google Workspace sign-in warning.** Google is still reviewing the permissions requested by CliDeck’s built-in Google Workspace connection. You may see “Google hasn’t verified this app” during sign-in.
@@ -34,9 +41,9 @@ automatically enrolled. Open the Monitors button beside Task Manager to manage
 them. Checks survive agent stops and engine restarts, but do not run while the
 engine is stopped or the computer sleeps. Resuming stopped agents is opt-in per
 monitor. AI conditions are not included; phone messaging is a separate optional
-plugin. Check failures now alert after two consecutive failures (the first retries
-after 30 seconds), once per breakage until recovery. Repair notices include the
-original add command; correct it before recreating the monitor.
+plugin. Failed checks retry once a minute up to five times. If all retries fail,
+the creating agent receives one short notice and checks continue with backoff.
+The original diagnostic and monitor configuration are available in `clideck errors`.
 
 Agent-initiated command failures now return to their caller, including plugin
 activation and interrupted prompt submission. Background monitor and preview

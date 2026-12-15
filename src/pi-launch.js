@@ -1,6 +1,24 @@
-const { mkdtempSync, rmSync, writeFileSync } = require('fs');
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('fs');
 const { tmpdir } = require('os');
-const { join } = require('path');
+const { join, resolve } = require('path');
+
+function piSessionsDirectory(env, home, cwd, args) {
+  const option = name => {
+    const index = args.lastIndexOf(name);
+    return index < 0 ? undefined : args[index + 1];
+  };
+  const absolute = path => resolve(cwd, path.replace(/^~(?=$|[\\/])/, () => home));
+  const explicit = option('--session-dir') || env.PI_CODING_AGENT_SESSION_DIR;
+  if (explicit) return absolute(explicit);
+  const agent = absolute(option('--agent-dir') || env.PI_CODING_AGENT_DIR || join(home, '.pi', 'agent'));
+  for (const directory of [join(cwd, '.pi'), agent]) {
+    try {
+      const { sessionDir } = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
+      if (typeof sessionDir === 'string' && sessionDir) return absolute(sessionDir);
+    } catch { /* Pi falls back when settings are absent or unreadable. */ }
+  }
+  return join(agent, 'sessions');
+}
 
 const EXTENSION_SOURCE = `
 const env = globalThis.process?.env || {};
@@ -34,9 +52,9 @@ function contextUsage(ctx) {
   };
 }
 
-function finalText(messages = []) {
-  const assistant = [...messages].reverse().find((message) => message?.role === 'assistant');
-  return (assistant?.content || [])
+function messageText(message) {
+  if (typeof message?.content === 'string') return message.content.trim();
+  return (message?.content || [])
     .filter((part) => part?.type === 'text')
     .map((part) => part.text || '')
     .join('\\n')
@@ -53,14 +71,19 @@ export default function (pi) {
   pi.on('agent_start', async (_event, ctx) => {
     await post('start', metadata(ctx));
   });
-  pi.on('message_end', async (_event, ctx) => {
+  pi.on('message_end', async ({ message }, ctx) => {
+    if (message.role === 'user') {
+      const text = messageText(message);
+      if (text) await post('user', { ...metadata(ctx), text });
+    }
     const usage = contextUsage(ctx);
     if (usage) await post('context', { context_usage: usage });
   });
   pi.on('agent_end', async (event, ctx) => {
     const usage = contextUsage(ctx);
     if (usage) await post('context', { context_usage: usage });
-    await post('stop', { ...metadata(ctx), last_assistant_message: finalText(event.messages) });
+    const assistant = [...event.messages].reverse().find(message => message?.role === 'assistant');
+    await post('stop', { ...metadata(ctx), last_assistant_message: messageText(assistant) });
   });
   pi.on('session_shutdown', async (_event, ctx) => {
     await post('session-end', metadata(ctx));
@@ -91,4 +114,4 @@ function createPiLaunch({
   };
 }
 
-module.exports = { createPiLaunch };
+module.exports = { createPiLaunch, piSessionsDirectory };

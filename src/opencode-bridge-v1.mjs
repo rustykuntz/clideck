@@ -1,9 +1,12 @@
-// CliDeck bridge for OpenCode 1.x. CliDeck copies this file to <launch dir>/bridge.js and
-// lists it under the `plugin` config field. It reads its routing from CLIDECK_NEXT_* variables.
+// CliDeck bridge for OpenCode 1.x. CliDeck copies this file to <launch dir>/bridge.js, next to
+// task-preview.js, and lists it under the `plugin` config field. It reads its routing from
+// CLIDECK_NEXT_* variables.
 
+import { taskPreview } from './task-preview.js';
 const env = globalThis.process?.env || {};
 const endpoint = (route) => new URL(`/hooks/${env.CLIDECK_NEXT_SESSION_ID}/${route}`, env.CLIDECK_URL || `http://127.0.0.1:${env.CLIDECK_NEXT_PORT}`).href;
 let primarySession = '';
+let pendingTask;
 let latestText = '';
 let currentModel = null;
 let providerClient = null;
@@ -32,9 +35,22 @@ async function contextWindow() {
 export const CliDeckNextBridge = async ({ client }) => {
   providerClient = client;
   await post('session-start');
-  return { event: async ({ event }) => {
+  return { 'chat.message': async ({ sessionID }, { parts }) => {
+    if (primarySession && sessionID !== primarySession) {
+      // /new returns to the home screen. Bind its first actual root message;
+      // creating an unrelated conversation or a native subagent cannot steal the row.
+      const next = await client.session.get({ path: { id: sessionID } }).catch(() => null);
+      if (!next?.data || next.data.parentID) return;
+      primarySession = sessionID;
+      latestText = '';
+      await post('session-start', { session_id: sessionID });
+    }
+    const text = parts.find(part => part.type === 'text' && !part.synthetic)?.text;
+    pendingTask = { sessionID, prompt: taskPreview(text) };
+  }, event: async ({ event }) => {
     const properties = event?.properties || {};
     const sessionID = properties.sessionID || properties.info?.id || properties.part?.sessionID || '';
+    if (event?.type === 'session.created' && properties.info?.parentID) return;
     if (!primarySession && sessionID && (
       event?.type === 'session.created'
       || (event?.type === 'message.updated' && properties.info?.role === 'user')
@@ -74,7 +90,9 @@ export const CliDeckNextBridge = async ({ client }) => {
       }
     }
     if (event.type === 'session.status' && properties.status?.type === 'busy') {
-      await post('start', { session_id: primarySession });
+      const prompt = pendingTask?.sessionID === primarySession ? pendingTask.prompt : '';
+      pendingTask = undefined;
+      await post('start', { session_id: primarySession, prompt });
     }
     if ((event.type === 'session.status' && properties.status?.type === 'idle')
       || event.type === 'session.idle') {

@@ -36,6 +36,7 @@ class Screen {
   constructor(cols = 120, rows = 40, maxHistoryLines = DEFAULT_HISTORY_LINES) {
     this.cols = Math.max(20, Number(cols));
     this.rows = Math.max(5, Number(rows));
+    this.clearCount = 0;
     this.maxHistoryLines = Math.max(200, Number(maxHistoryLines));
     this.x = 0;
     this.y = 0;
@@ -156,6 +157,7 @@ class Screen {
 
   eraseDisplay(mode) {
     if (mode === 2 || mode === 3) {
+      this.clearCount++;
       this.history = [];
       this.screen = Array.from({ length: this.rows }, () => []);
       this.x = 0;
@@ -242,6 +244,10 @@ class Screen {
         while (this.x < next) this.put(' ');
       } else if (character >= ' ') this.put(character);
     }
+  }
+
+  cursorLine() {
+    return rowText(this.screen[this.y]);
   }
 
   lines() {

@@ -1,5 +1,6 @@
 // WebSocket transport. Connects back to whatever host:port served the page
 // (4100, or a side port like 4123), so it works wherever the engine runs.
+import { providerOf } from "./providers-ui.js";
 import { store } from "./store.js";
 import { resolvedTheme } from "./theme.js";
 import { toast } from "./ui/toast.js";
@@ -15,7 +16,7 @@ let retry = null;
 // offline lands as one write. Capped; past the cap the newest action is dropped with a one-time toast.
 const QUEUEABLE = new Set([
   "session.create", "session.close", "session.resume", "session.rename", "session.setProject",
-  "session.restart", "session.mute", "session.readAloud", "project.open", "project.delete", "config.update",
+  "session.restart", "session.update", "session.mute", "session.readAloud", "project.open", "project.delete", "config.update",
   "dirs.list", "dirs.mkdir",
   // Closing a document is a user action like any other, and "closed stays closed" does not acquire an
   // exception because the socket happened to be down. Dropped here, the close is lost and the engine replays
@@ -68,7 +69,7 @@ export function send(obj) {
   else enqueue(obj);   // offline → queue whitelisted actions, flushed in order on reconnect (input/resize dropped)
 }
 
-export function createSession(provider, cwd, name, projectId, commandId) {
+export function createSession(provider, cwd, name, projectId, commandId, wake) {
   // cols/rows are the PTY's initial size; the terminal refits + resizes on focus.
   const msg = { type: "session.create", cols: 120, rows: 40 };
   if (commandId) msg.commandId = commandId; // spawn a custom command (engine resolves it; provider omitted)
@@ -79,6 +80,10 @@ export function createSession(provider, cwd, name, projectId, commandId) {
   if (eff) msg.cwd = eff;
   if (name) msg.name = name;                // optional label; omitted → unnamed
   if (projectId) msg.projectId = projectId; // spawn straight into a project (per-project + button)
+  // Wake settings — only the keys the caller decided apply to this agent (wake-settings.js wakeCaps).
+  if (wake && Array.isArray(wake.promptIds)) msg.promptIds = wake.promptIds.slice();
+  if (wake && typeof wake.autoClear === "boolean") msg.autoClear = wake.autoClear;
+  if (wake && Number.isInteger(wake.autoClearMinTokens)) msg.autoClearMinTokens = wake.autoClearMinTokens;
   msg.theme = resolvedTheme();              // 'light'|'dark' — advertise UI theme so the agent renders to match
   store.expectLocalCreate();                // adopt+focus the session THIS local action creates — never a remote/replayed session.created
   send(msg);
@@ -102,6 +107,9 @@ export function restartSession(id, theme) {
   // mode; the theme picker passes the session's chosen theme polarity so a restart applies its color mode.
   send({ type: "session.restart", sessionId: id, theme: theme === "light" || theme === "dark" ? theme : resolvedTheme(), cols: store.termCols, rows: store.termRows });
 }
+
+// The engine applies settings together, restarting only for a changed provider or model.
+export function updateSession(id, patch) { send({ type: "session.update", sessionId: id, ...patch }); }
 
 export function renameSession(id, name) {
   // Works live AND dormant; empty string clears the name. The engine re-broadcasts
@@ -152,6 +160,12 @@ export function closeContent(sessionId, contentId) {
 export function resolveContentPaths(sessionId, paths) { send({ type: "content.resolve", sessionId, paths }); }
 
 export function requestConfig() { send({ type: "config.get" }); }   // engine replies {type:'config'}
+
+export function installProvider(id, label) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return toast.error({ title: "Reconnect to install " + label });
+  toast.info({ id: "install-" + id, title: "Installing " + label + "…", duration: 0 });
+  send({ type: "provider.install", provider: id });
+}
 
 export function checkAvailability() { send({ type: "checkAvailability" }); }   // engine replies requester-only {type:'availability.result'}
 
@@ -248,6 +262,12 @@ export function connectWs() {
   };
   ws.onmessage = (m) => {
     let ev; try { ev = JSON.parse(m.data); } catch { return; }
+    if (ev.type === "input.failed") toast.error({ title: "Terminal input interrupted", body: ev.message });
+    if (ev.type === "provider.install.result") {
+      const label = providerOf(ev.provider).label;
+      toast[ev.success ? "success" : "error"]({ id: "install-" + ev.provider,
+        title: ev.success ? label + " is ready" : "Could not install " + label, body: ev.error || "" });
+    }
     store.applyEvent(ev);
   };
   ws.onclose = () => {

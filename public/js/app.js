@@ -19,6 +19,7 @@ import { initDrop } from "./ui/drop.js";
 import { initVoice } from "./ui/voice.js";
 import { initReadAloud } from "./ui/read-aloud.js";
 import { initPluginHost } from "./ui/plugin-host.js";
+import { initPulse } from "./ui/pulse.js";
 import { initTour } from "./ui/tour.js";
 import { initDesktop } from "./ui/desktop.js";
 import { connectWs } from "./ws.js";
@@ -39,10 +40,11 @@ initTheme();
 initNotify();      // register sound/notification listeners BEFORE connect so the config reply is caught
 initTitle();       // document.title tracks the active session (§N)
 initContentViewer();   // content.show → lightbox (open session) or a clickable toast (other session)
-initPrompt();          // R2: prompt.show → question card / annotate modal; prompt.resolved dismisses
+initPrompt();          // R2: prompt.show → annotate modal; prompt.resolved dismisses
 initDrop();            // R2: drag a file onto the deck → upload → path pasted into the terminal
 initVoice();           // plugin-owned dictation + the bundled Supertonic auto-read control
 initReadAloud();       // per-session auto-read: finished replies sound only while their session is on screen
 initPluginHost();      // sandboxed client workers + host-owned actions/viewers/workspaces
+initPulse();           // Project Pulse feeds: live refresh, renamed/deleted projects
 initTour();            // first-run walkthrough + unseen feature tips — decides ONCE, on the first config frame
 connectWs();

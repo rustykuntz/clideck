@@ -49,7 +49,7 @@ const STOPS = [
     id: "session",
     anchor: () => byId("new-btn"),
     title: "Start a session",
-    body: "Pick an agent — Claude, Codex, Gemini, or a plain shell — and it opens in a real terminal on the right. Sessions keep running when you switch away.",
+    body: "Pick an agent — Claude, Codex, Antigravity, or a plain shell — and it opens in a real terminal on the right. Sessions keep running when you switch away.",
     fallback: "The + button beside the project list starts a session: pick an agent and it opens in a real terminal.",
   },
   {

@@ -1,38 +1,87 @@
-// Working indicator — v1's bouncing-balls physics, ported verbatim (termix terminals.js:281-336, colors :85-86).
-// Three balls fall under gravity, bounce off a floor, collide with each other, and respawn off the right edge.
-// This is the "the agent is thinking" signal v1 was recognised for; v2's amber dot alone read as nothing at a glance.
+// Working indicator — three balls fall under gravity, bounce off a floor, knock into each other, roll out the
+// right edge and re-enter from the left. The "the agent is thinking" signal v1 was recognised for (look, colours
+// and radii are v1's, termix terminals.js:85-86); the physics underneath is rebuilt to behave like real balls:
+//   • Every arc fits the box. Launch speed is derived from the headroom above the floor (v = √2gh), so a ball
+//     never sails out of the 14px canvas and vanishes (v1's fixed launch speeds cleared the top half the time).
+//   • Time-exact. Physics runs in seconds with ≤ 1/240 s substeps, so arcs are true parabolas at any refresh rate
+//     and timer jitter cannot change them (v1 took 2.5-frame Euler steps that clipped every floor contact).
+//   • Real contacts. Balls bounce on their BOTTOM edge (one shared floor), collide only while approaching, are
+//     pushed apart so they never overlap or stick, and trade momentum by mass (a big ball shoves a small one).
+//     Tiny bounces settle into a roll instead of buzzing.
+//   • Re-entry is off-screen. A recycled ball enters from just past the left edge, rising off the floor, instead
+//     of popping into view. The world tilts ~1° downhill to the right, so a ball knocked backwards rolls back
+//     instead of idling at an edge; every ball gains speed equally, so they never converge and travel glued.
 //
-// Three v2 adaptations (physics/consts/colors are untouched):
-//   • ONE shared 24fps ticker drives every live instance — v1 ran a loop per row, so N working sessions meant N
-//     loops. The tiny 30x14 indicator gains nothing from a 120Hz display refresh, while the cap keeps it cheap.
-//     The ticker only runs while at least one instance is mounted, so an all-idle sidebar costs zero frames.
-//   • Colors re-derive on a theme flip (v1 sampled the theme once, at start) — v2 flips light/dark live.
-//   • prefers-reduced-motion renders the balls at rest instead of animating (matches the app's existing
-//     reduced-motion handling for toasts).
+// Rendering: ONE shared requestAnimationFrame loop drives every mounted instance (N working sessions = 1 loop),
+// redraws at most ~60 times a second (a 120Hz display paints every other vsync — evenly spaced, unlike a timer),
+// runs only while an animated instance is mounted, and pauses with the tab. Colours re-derive on a theme flip.
+// prefers-reduced-motion renders the balls at rest instead of animating.
 import { onTheme, resolvedTheme } from "../theme.js";
 
 const DARK_BALLS = ["#00e5ff", "#5df0d6", "#9b8cff"];    // v1 terminals.js:85-86 — verbatim
 const LIGHT_BALLS = ["#0891b2", "#059669", "#7c3aed"];
 const RADII = [4.5, 4, 3.5];
-const FLOOR = 40, GRAVITY = 0.18, RESTITUTION = 0.7;
-// v1's SVG box + viewBox, now applied by hand: 90x28 of world into 30x14 of CSS px under xMidYMid meet
-// = a uniform min(30/90, 14/28) = 1/3 scale, with the spare vertical room split evenly.
+const MASS = RADII.map((r) => r * r);                     // discs: mass ∝ area
+
+// World → canvas: v1's SVG viewBox "5 18 90 28" into a 30x14 box under xMidYMid meet = uniform 1/3 scale with
+// the spare vertical room split evenly. So the canvas shows world x 5..95 and y 11..53.
 const BOX_W = 30, BOX_H = 14, VB_X = 5, VB_Y = 18, VB_W = 90, VB_H = 28;
 const SCALE = Math.min(BOX_W / VB_W, BOX_H / VB_H);
 const OFFSET_Y = (BOX_H - VB_H * SCALE) / 2;
-const FRAME_MS = 1000 / 24;
+const VIS_L = VB_X, VIS_R = VB_X + VB_W, VIS_TOP = VB_Y - OFFSET_Y / SCALE;
+
+// Physics, in world units and seconds (v1's per-60Hz-frame constants converted: g 0.18 → 648, vx 0.6–1.3 → 36–78;
+// launch vx is a little lower here because the slope adds speed along the way — same average crossing time).
+const FLOOR = 44;              // where ball BOTTOMS rest: canvas y 11px, v1's resting line
+const CLEARANCE = 1;           // keep every apex this far below the canvas top
+const GRAVITY = 648;
+const E_FLOOR = 0.78;          // rubber-ball bounce
+const E_BALL = 0.9;            // ball-on-ball
+const REST_VY = 20;            // a bounce slower than this (≈0.1px tall) settles into a roll
+const SLOPE = 12;              // the world tilts gently downhill to the right (horizontal gravity, ~1°)
+const VX_MIN = 32, VX_MAX = 70;
+const LAUNCH = [0.5, 0.95];    // launch apex as a share of the headroom
+const MAX_STEP = 1 / 240;      // physics substep ceiling (s)
+const MAX_GAP = 1 / 20;        // a longer frame gap (jank, a resumed tab) is clamped, not fast-forwarded
+const MIN_FRAME_MS = 10;       // redraw at most ~60Hz: 120Hz/144Hz displays skip alternate vsyncs
 
 const insts = new Set();       // every mounted instance (animated or at-rest)
-let timer = 0, lastFrame = 0;
+let raf = 0, lastFrame = 0;
 
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const colors = () => (resolvedTheme() === "light" ? LIGHT_BALLS : DARK_BALLS);
+const restY = (r) => FLOOR - r;
+const topY = (r) => VIS_TOP + CLEARANCE + r;                     // highest centre that is still fully in view
+const headroom = (r) => restY(r) - topY(r);                     // tallest bounce that stays fully in view
 function reducedMotion() {
   try { return matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; }
 }
 
-// v1's spawn state, verbatim.
-const spawn = (i) => ({ x: 10 + i * rand(14, 22), y: FLOOR - rand(0, 15), vx: rand(0.6, 1.3), vy: -rand(2.5, 5), r: RADII[i] });
+// A ball somewhere along a fresh bounce: apex `h` above the floor, currently `rise` up, going up or down.
+function launch(b, rise = 0, up = true) {
+  const h = headroom(b.r) * rand(LAUNCH[0], LAUNCH[1]);
+  rise = Math.min(rise, h);
+  b.y = restY(b.r) - rise;
+  b.vy = (up ? -1 : 1) * Math.sqrt(2 * GRAVITY * (h - rise));
+  b.vx = rand(VX_MIN, VX_MAX);
+}
+
+// Mount: spread across the box, each at a random point of its own bounce, so motion reads from the first frame.
+function spawnAll() {
+  let x = 10;
+  return RADII.map((r, i) => {
+    const b = { x: (x += i ? rand(18, 26) : 0), y: 0, vx: 0, vy: 0, r, m: MASS[i] };
+    launch(b, rand(0, headroom(r)), Math.random() < 0.5);
+    return b;
+  });
+}
+
+// Recycle: re-enter from just past the left edge, rising off the floor, never on top of a ball already waiting there.
+function reenter(b, balls) {
+  b.x = VIS_L - b.r - 0.5;
+  for (const o of balls) if (o !== b && Math.abs(o.x - b.x) < o.r + b.r) b.x = Math.min(b.x, o.x - o.r - b.r - 0.5);
+  launch(b);
+}
 
 // Mount the animation into `host` (its contents are replaced). Returns a stop() that unmounts it and
 // releases the frame — ALWAYS call it when the session stops working, or the instance keeps ticking.
@@ -50,13 +99,15 @@ export function startBounce(host) {
   cv.height = Math.round(BOX_H * dpr);
   const ctx = cv.getContext && cv.getContext("2d");
   if (ctx && ctx.setTransform) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const balls = RADII.map((r, i) => spawn(i));
+  const still = reducedMotion();
+  const balls = still
+    ? RADII.map((r, i) => ({ x: 14 + i * 22, y: restY(r), vx: 0, vy: 0, r, m: MASS[i] }))   // at rest, evenly spread
+    : spawnAll();
   host.replaceChildren(cv);
-  const inst = { balls, ctx, still: reducedMotion() };
-  if (inst.still) balls.forEach((b, i) => { b.x = 14 + i * 22; b.y = FLOOR; });   // at rest, evenly spread
+  const inst = { balls, ctx, still };
   insts.add(inst);
   draw(inst);
-  if (!inst.still) startTicker();
+  if (!still) startTicker();
   return () => {
     insts.delete(inst);
     host.replaceChildren();
@@ -66,53 +117,68 @@ export function startBounce(host) {
 
 const hasMotion = () => { for (const i of insts) if (!i.still) return true; return false; };
 
-function startTicker() { if (!timer) { lastFrame = 0; timer = setTimeout(step, FRAME_MS); } }
-function stopTicker() { if (timer) { clearTimeout(timer); timer = 0; } }
+function startTicker() { if (!raf) { lastFrame = 0; raf = requestAnimationFrame(frame); } }
+function stopTicker() { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
 
-function step(now = performance.now()) {
-  timer = 0;
-  const dt = lastFrame ? Math.min((now - lastFrame) / 16.67, 4) : 1;   // v1's frame normalisation + 4-frame clamp
-  lastFrame = now;
-  for (const inst of insts) if (!inst.still) { advance(inst, dt); draw(inst); }
-  if (hasMotion()) timer = setTimeout(step, FRAME_MS);
+function frame(now) {
+  raf = 0;
+  if (typeof now !== "number") now = performance.now();
+  if (!lastFrame) lastFrame = now;
+  const gap = now - lastFrame;
+  if (gap >= MIN_FRAME_MS || gap === 0) {
+    const dt = Math.min(gap / 1000, MAX_GAP);
+    lastFrame = now;
+    for (const inst of insts) if (!inst.still) { advance(inst.balls, dt); draw(inst); }
+  }
+  if (hasMotion()) raf = requestAnimationFrame(frame);
 }
 
-// v1's integrator: gravity, floor bounce with restitution, pairwise elastic exchange, respawn past x=100.
-function advance({ balls }, dt) {
-  for (const b of balls) {
-    b.vy += GRAVITY * dt;
-    b.x += b.vx * dt;
-    b.y += b.vy * dt;
-    if (b.y > FLOOR) { b.y = FLOOR; b.vy *= -RESTITUTION; }
+// Integrate `dt` seconds in equal substeps no longer than MAX_STEP, so the state lands exactly on frame time.
+function advance(balls, dt) {
+  const n = Math.ceil(dt / MAX_STEP);
+  for (let k = 0; k < n; k++) substep(balls, dt / n);
+}
+
+function substep(balls, h) {
+  for (const b of balls) {             // semi-implicit Euler: exact enough at 1/240 s
+    b.vy += GRAVITY * h;
+    b.vx += SLOPE * h;
+    b.x += b.vx * h;
+    b.y += b.vy * h;
   }
   for (let i = 0; i < balls.length; i++) {
-    for (let j = i + 1; j < balls.length; j++) {
-      const a = balls[i], b = balls[j];
-      const dx = b.x - a.x, dy = b.y - a.y;
-      const dist = Math.hypot(dx, dy), min = a.r + b.r;
-      if (dist < min && dist > 0) {   // dist>0 guards a divide-by-zero that would NaN the balls off-screen for good
-        const nx = dx / dist, ny = dy / dist;
-        const p = a.vx * nx + a.vy * ny - b.vx * nx - b.vy * ny;
-        a.vx -= p * nx; a.vy -= p * ny;
-        b.vx += p * nx; b.vy += p * ny;
-      }
-    }
+    for (let j = i + 1; j < balls.length; j++) collide(balls[i], balls[j]);
   }
   for (const b of balls) {
-    // Recycle off EITHER edge (0 and 100 sit 5 outside the viewBox's visible 5..95, so the bounds are symmetric).
-    // v1 tested only x>100: a pairwise collision above can flip vx NEGATIVE, and such a ball then drifted left out
-    // of the box forever — measured escape to x < -30000, with all three gone within ~12s, which is what read as
-    // "the animation decays to a stop". Re-entry is always from the left moving right, i.e. the same cycle as
-    // before, so the look is unchanged. (v1 carries the same latent bug; it only masked it by tearing down and
-    // remounting the whole animation on every status swap — which is exactly the rebuild we deliberately avoid.)
-    if (b.x > 100 || b.x < 0) { b.x = rand(5, 15); b.y = FLOOR - rand(0, 10); b.vx = rand(0.6, 1.3); b.vy = -rand(2.5, 5); }
+    const rest = restY(b.r);
+    if (b.y >= rest) {                 // floor contact on the ball's bottom edge
+      b.y = rest;
+      if (b.vy > 0) b.vy = b.vy * E_FLOOR > REST_VY ? -b.vy * E_FLOOR : 0;
+    }
+    // A collision may not kick a ball out of view: cap the upward speed at what peaks exactly at the top
+    // clearance (the hit was a little less elastic for that ball — invisible, unlike a clipped ball).
+    if (b.vy < 0) b.vy = Math.max(b.vy, -Math.sqrt(2 * GRAVITY * Math.max(0, b.y - topY(b.r))));
+    // Recycle once fully out of view on the side it is heading to (a collision can send a ball back left).
+    if (b.x - b.r > VIS_R || (b.x + b.r < VIS_L && b.vx < 0)) reenter(b, balls);
   }
 }
 
-// Canvas render. A 2d draw does NOT invalidate layout, unlike the SVG cx/cy writes this replaced — those cost
-// ~4% of a core and forced ~120 layouts/sec with a single working row (measured: LayoutCount 2402 per 20s).
-// Geometry reproduces the old SVG exactly: viewBox "5 18 90 28" into a 30x14 box under the default
-// xMidYMid-meet, i.e. a uniform 1/3 scale with the shorter axis centred — so the balls land pixel-identically.
+function collide(a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const d = Math.hypot(dx, dy), min = a.r + b.r;
+  if (d >= min || d === 0) return;     // d===0 guards a divide-by-zero that would NaN the balls away for good
+  const nx = dx / d, ny = dy / d, wa = 1 / a.m, wb = 1 / b.m, w = wa + wb;
+  const push = (min - d) / w;          // separate by the overlap, lighter ball moves more — never interpenetrate
+  a.x -= nx * push * wa; a.y -= ny * push * wa;
+  b.x += nx * push * wb; b.y += ny * push * wb;
+  const vn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+  if (vn >= 0) return;                 // already separating: an impulse now would glue them together
+  const j = -(1 + E_BALL) * vn / w;
+  a.vx -= j * nx * wa; a.vy -= j * ny * wa;
+  b.vx += j * nx * wb; b.vy += j * ny * wb;
+}
+
+// Canvas render. A 2d draw does NOT invalidate layout (the SVG cx/cy writes this replaced forced ~120 layouts/s).
 function draw({ balls, ctx }) {
   if (!ctx) return;
   ctx.clearRect(0, 0, BOX_W, BOX_H);
@@ -131,5 +197,5 @@ function draw({ balls, ctx }) {
 // motion) is never redrawn by the ticker, so redraw it here explicitly.
 onTheme(() => { for (const inst of insts) draw(inst); });
 
-// Test seam: how many instances are mounted / whether the shared ticker is running.
-export function bounceStats() { return { mounted: insts.size, ticking: timer !== 0 }; }
+// Test seam: how many instances are mounted / whether the shared loop is running.
+export function bounceStats() { return { mounted: insts.size, ticking: raf !== 0 }; }

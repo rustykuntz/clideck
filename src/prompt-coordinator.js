@@ -12,26 +12,6 @@ function validTimeout(value) {
   return Number.isInteger(value) && value > 0 && value <= MAX_PROMPT_TIMEOUT_MS;
 }
 
-function parsePromptRequest(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)
-    || !validSessionId(value.sessionId)
-    || typeof value.question !== 'string' || !value.question.trim()
-    || value.question.length > 2000 || value.question.includes('\0')) return null;
-  const options = value.options === undefined ? [] : value.options;
-  const timeoutMs = value.timeoutMs === undefined
-    ? DEFAULT_PROMPT_TIMEOUT_MS : value.timeoutMs;
-  if (!Array.isArray(options) || options.length > 12
-    || options.some((option) => typeof option !== 'string' || !option.trim()
-      || option.length > 200 || option.includes('\0'))
-    || !validTimeout(timeoutMs)) return null;
-  return {
-    sessionId: value.sessionId.trim(),
-    question: value.question,
-    options: [...options],
-    timeoutMs,
-  };
-}
-
 function parseAnnotateRequest(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || !validSessionId(value.sessionId)
@@ -113,5 +93,4 @@ module.exports = {
   MAX_PROMPT_TIMEOUT_MS,
   PromptCoordinator,
   parseAnnotateRequest,
-  parsePromptRequest,
 };

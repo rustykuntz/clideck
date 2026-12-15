@@ -1,6 +1,9 @@
 const { isValidConfigPatch } = require('./config-store');
 const { MAX_RESOLVE_PATHS } = require('./content-store');
 
+const { validWakeSettings } = require('./session-wake');
+const { validModel } = require('./session-model');
+
 const MAX_CONTROL_TEXT = 1024 * 1024;
 const MAX_CONTROL_BYTES = 16 * 1024 * 1024;
 const MAX_SESSION_ID = 200;
@@ -8,6 +11,7 @@ const CONTROL_TYPES = new Set([
   'engine.update.check',
   'engine.update.install',
   'session.create',
+  'session.update',
   'prompt',
   'prompt.answer',
   'prompt.cancel',
@@ -32,6 +36,7 @@ const CONTROL_TYPES = new Set([
   'config.get',
   'config.update',
   'checkAvailability',
+  'provider.install',
   'plugins.refresh',
   'plugin.install',
   'plugin.remove',
@@ -78,6 +83,7 @@ function hasValidControlFields(message) {
   }
   if (message.type === 'config.get') return hasValidRequestId(message);
   if (message.type === 'checkAvailability') return true;
+  if (message.type === 'provider.install') return isString(message.provider, 100);
   if (message.type === 'plugins.refresh' || message.type === 'plugin.openFolder') {
     return hasValidRequestId(message);
   }
@@ -118,7 +124,7 @@ function hasValidControlFields(message) {
     return isString(message.parent, 4096) && isString(message.name, 255, true);
   }
   if (message.type === 'session.create') {
-    return (message.provider === undefined || isString(message.provider, 100))
+    return validWakeSettings(message) && (message.provider === undefined || isString(message.provider, 100))
       && (message.commandId === undefined || isString(message.commandId, 100))
       && (message.name === undefined || isString(message.name, 200, true))
       && (message.cwd === undefined || isString(message.cwd, 4096))
@@ -128,6 +134,10 @@ function hasValidControlFields(message) {
       && (message.projectId === undefined || isProjectId(message.projectId));
   }
   if (!isString(message.sessionId, MAX_SESSION_ID)) return false;
+  if (message.type === 'session.update') return validWakeSettings(message)
+    && (message.provider === undefined || isString(message.provider, 100))
+    && (message.modelOverride === undefined || validModel(message.modelOverride))
+    && (message.theme === undefined || isTheme(message.theme));
   if (message.type === 'transcript.page') {
     return (message.before === undefined
       || (Number.isSafeInteger(message.before) && message.before >= 0))
@@ -150,7 +160,7 @@ function hasValidControlFields(message) {
       && message.paths.slice(0, MAX_RESOLVE_PATHS).every((path) => isString(path, 4096));
   }
   if (message.type === 'content.close') return isString(message.contentId, MAX_SESSION_ID);
-  if (message.type === 'prompt') return isString(message.text, MAX_CONTROL_TEXT);
+  if (message.type === 'prompt') return isString(message.text, MAX_CONTROL_TEXT) && hasValidRequestId(message);
   if (message.type === 'input') {
     return typeof message.data === 'string' && message.data.length <= MAX_CONTROL_TEXT
       && (message.userActivity === undefined || typeof message.userActivity === 'boolean');

@@ -2,7 +2,7 @@
 // PER PROJECT (= session cwd) · one row per session (avatar + name + time + preview +
 // status dot). Coral needs-you wins the eye; unread spends no hue (bold + neutral badge).
 // Dormant (persisted) sessions group the same way and can be resumed or closed.
-import { store } from "../store.js";
+import { store, rowTimeOf } from "../store.js";
 import { createSession, resumeSession, renameSession, closeSession, openProject, updateConfig, deleteProject, checkAvailability } from "../ws.js";
 import { sessionFace, PROVIDER_LIST, DEFAULT_PROVIDER } from "../providers-ui.js";
 import { esc, firstLine, relTime, relTimeShort, shortId, h, basename, projectLabels, inlineRename, copyText, askAddress, PROJECT_COLORS, SESSION_NAME_MAX, limitSessionName } from "../util.js";
@@ -13,11 +13,14 @@ import { toast } from "./toast.js";
 import { initNotificationToggle } from "./notification-toggle.js";
 import { openFolderPicker } from "./folder-picker.js";
 import { openPromptLibrary } from "./prompts.js";
+import { openPulse, PULSE_ICON } from "./pulse.js";
 import { openProjectCreator } from "./project-creator.js";
+import { buildWakeSettings, wakeCaps, wakeSummary } from "./wake-settings.js";
 import { initDrag, wasDragging } from "./drag.js";
 import { startBounce } from "./bounce.js";
 import { openSettings } from "./settings.js";
-import { AGENT_PRESETS, providerHealth } from "../agent-presets.js";
+import { providerInstallButton } from "./provider-install.js";
+import { providerHealth } from "../agent-presets.js";
 import { hasActions, resolveActions, runAction } from "./action-registry.js";
 
 const CHEVRON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
@@ -109,6 +112,7 @@ export function initSidebar() {
   store.on("session:setProjectRejected", onSetProjectRejected);
   // a restart respawn failed — the store already flipped the row dormant; surface why.
   store.on("session:restartFailed", (id, msg) => toast.error({ id: "restart:" + id, title: "Restart failed", body: msg || "The session could not be restarted." }));
+  store.on("session:updateRejected", (id, msg) => toast.error({ id: "settings:" + id, title: "Session settings unchanged", body: msg }));
   // config.projects changed (create / rename / recolour / reorder / delete cascade) → reconcile project groups.
   store.on("config", reconcileProjects);
   store.on("config", () => { refreshFaces(); if (pickerRefresh) pickerRefresh(); });   // faces + picker visibility follow config immediately
@@ -125,7 +129,7 @@ export function initSidebar() {
   renderChrome();
   // Dormant rows age too — their slot is a real timestamp now, not the word "asleep", so it must keep up.
   setInterval(() => { for (const [id, r] of rows) { const s = store.sessions.get(id); if (!s) continue;
-    r.time.textContent = s.live === false ? (s.lastActive ? relTime(s.lastActive) : "") : relTimeShort(s.lastActivity); } }, 30000);
+    r.time.textContent = s.live === false ? relTime(rowTimeOf(s)) : relTimeShort(rowTimeOf(s)); } }, 30000);
 }
 
 function setFilter(f) { store.setFilter(f); }
@@ -147,13 +151,18 @@ function createGroup(key, kind, meta) {
   const actions = h("div", "g-actions");
   const folderBtn = h("button", "g-icon", FOLDER_ICON); folderBtn.type = "button";
   folderBtn.title = "Open folder"; folderBtn.setAttribute("aria-label", "Open folder");
+  const pulseBtn = kind === "project" ? h("button", "g-icon g-pulse", PULSE_ICON) : null;
+  if (pulseBtn) {
+    pulseBtn.type = "button"; pulseBtn.title = "Open Pulse"; pulseBtn.setAttribute("aria-label", "Open Pulse");
+    pulseBtn.onclick = (e) => { e.stopPropagation(); openPulse(meta.projectId); };
+  }
   const gmenuBtn = h("button", "g-icon", DOTS_ICON); gmenuBtn.type = "button"; gmenuBtn.title = kind === "project" ? "Project actions" : isPrev ? "Dormant actions" : "Group actions";
   gmenuBtn.setAttribute("aria-haspopup", "menu"); gmenuBtn.setAttribute("aria-label", gmenuBtn.title); gmenuBtn.setAttribute("aria-expanded", "false");
   const wrap = h("div", "new-wrap");
   const plus = h("button", "new-btn sm", "+"); plus.title = "New session here";
   wrap.appendChild(plus);
   if (isPrev) actions.append(gmenuBtn);                 // no folder / + on the graveyard — just Clear dormant
-  else actions.append(folderBtn, gmenuBtn, wrap);
+  else actions.append(folderBtn, ...(pulseBtn ? [pulseBtn] : []), gmenuBtn, wrap);
   head.append(chev, dot, name, count, actions);
   const rowsEl = h("div", "rows");
   root.append(head, rowsEl);
@@ -599,9 +608,9 @@ function renderRow(id) {
     r.badge.style.display = "none";
     r.actions.style.display = "";
     // "asleep" restated what the row already says (dimmed, zzz dot, Resume). The slot above Resume now
-    // carries when the session was last active — and stays EMPTY rather than lying if the engine sent no
+    // carries when the conversation last moved — and stays EMPTY rather than lying if the engine sent no
     // stamp, because a client-stamped time would read "now" for a session that has slept for a week.
-    r.time.textContent = s.lastActive ? relTime(s.lastActive) : "";
+    r.time.textContent = relTime(rowTimeOf(s));
     applyVisibility(id);
     return;
   }
@@ -626,7 +635,7 @@ function renderRow(id) {
   setBounce(r, !editing && !s.attention && s.status === "working");
   if (s.unread > 0 && !s.attention) { r.badge.style.display = ""; r.badge.textContent = s.unread > 9 ? "9+" : String(s.unread); }
   else r.badge.style.display = "none";
-  r.time.textContent = relTimeShort(s.lastActivity);
+  r.time.textContent = relTimeShort(rowTimeOf(s));   // the last message, not the last screen repaint
   applyVisibility(id);
 }
 
@@ -756,6 +765,7 @@ function renderChrome() {
 let pickerHandle = null;    // open menu handle (null when closed)
 let pickerCtx = null;       // { anchor, mode } of the open picker — for same-button toggle + reject re-open
 let pickerRefresh = null;   // re-renders the open picker's provider rows on an availability change (else null)
+let pickerWake = null;      // the open picker's wake-settings editor (disposed on close)
 let pendingCreate = null;   // last submitted create — kept so a name-conflict reject can re-open with its values + error
 const NO_PROJECT = "__none__";
 const PATH_PLACEHOLDER = "path/to/folder — blank = default";
@@ -773,12 +783,8 @@ function renderProviderOpts(box, onSpawn) {
     const opt = h("div", "pv-opt " + p.cls + (missing ? " pv-missing" : ""));
     const mini = h("div", "mini"); mini.appendChild(p.mark()); opt.appendChild(mini);
     opt.appendChild(h("div", "lbl", esc(p.label) + "<small>" + esc(p.id) + "</small>"));
-    if (missing) {   // not spawnable — offer the install/update command instead (v1 creator.js:68-96)
-      const add = h("button", "pv-add", health.state === "outdated" ? "Update" : "Add"); add.type = "button";
-      add.title = health.installCmd || "";
-      add.addEventListener("mousedown", (e) => e.stopPropagation());
-      add.addEventListener("click", (e) => { e.stopPropagation(); showInstallToast(p.label, health.installCmd); });
-      opt.appendChild(add);
+    if (missing) {
+      opt.appendChild(providerInstallButton(p, health, "pv-add"));
     } else {
       if (mru && p.id === mru) opt.appendChild(h("div", "def recent", "recent"));
       else if (p.id === DEFAULT_PROVIDER) opt.appendChild(h("div", "def", "default"));
@@ -798,11 +804,6 @@ function renderProviderOpts(box, onSpawn) {
   }
   if (!count) box.appendChild(h("div", "pv-empty", "No agents are shown. Enable one in Settings → CLI Agents."));
 }
-function showInstallToast(label, cmd) {
-  if (!cmd) { toast.info({ id: "install", title: label, body: "This agent isn't installed." }); return; }
-  toast.info({ id: "install", title: "Add " + label, body: "Run this to install:\n\n`" + cmd + "`", markdown: true, duration: 0 });
-}
-
 // The picker body = menu.js's single render() item, so its inputs receive typing/Enter and only Escape /
 // outside-click / scroll dismiss it. opts: { errorMsg, rawName, rawPath, projectChoice, focusName }.
 function buildPickerForm(ctl, mode, opts = {}) {
@@ -876,11 +877,30 @@ function buildPickerForm(ctl, mode, opts = {}) {
   form.appendChild(nameWrap);
   const errEl = h("div", "pv-error"); errEl.textContent = opts.errorMsg || ""; errEl.style.display = opts.errorMsg ? "" : "none";   // rose inline error (v1 creator.js:232)
   form.appendChild(errEl);
+  // Wake options — saved prompts + auto-clear. Collapsed to one quiet row: most sessions never need them, and the
+  // agent list below must stay one glance away. Opens by itself when re-shown with choices (a rejected create).
+  const wake = buildWakeSettings(opts.wake || {}, { idPrefix: "pvw", onChange: () => syncWake() });
+  pickerWake = wake;
+  const wakeWrap = h("div", "pv-wake");
+  const wakeBtn = h("button", "pv-wake-toggle"); wakeBtn.type = "button";
+  const wakeSum = h("span", "pv-wake-sum");
+  wakeBtn.append(h("span", "pv-wake-t", "Wake options"), wakeSum,
+    h("span", "pv-wake-chev", '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>'));
+  const wakeBody = h("div", "pv-wake-body"); wakeBody.id = "pv-wake-body";
+  wakeBtn.setAttribute("aria-controls", wakeBody.id);
+  wakeBody.append(wake.el);
+  wakeWrap.append(wakeBtn, wakeBody);
+  const setWakeOpen = (open) => { wakeWrap.classList.toggle("open", open); wakeBtn.setAttribute("aria-expanded", open ? "true" : "false"); wakeBody.hidden = !open; };
+  const syncWake = () => { wakeSum.textContent = wakeSummary(wake.read().value) || "Off"; };
+  wakeBtn.addEventListener("click", () => { const open = !wakeWrap.classList.contains("open"); setWakeOpen(open); if (open) setTimeout(() => wake.focus(), 0); });
+  setWakeOpen(!!opts.wakeOpen);
+  syncWake();
+  form.appendChild(wakeWrap);
   form.appendChild(h("div", "cap pv-cap", "Agent"));
   const optsEl = h("div", "pv-opts");
   form.appendChild(optsEl);
 
-  const fields = { projectSelect, pathInput, nameInput, errEl };
+  const fields = { projectSelect, pathInput, nameInput, errEl, wake, openWake: () => setWakeOpen(true) };
   const onSpawn = (provider, commandId) => spawnFromPicker(ctl, mode, fields, provider, commandId);
   renderProviderOpts(optsEl, onSpawn);
   pickerRefresh = () => renderProviderOpts(optsEl, onSpawn);   // live-refresh on availability change while open
@@ -925,11 +945,18 @@ function spawnFromPicker(ctl, mode, fields, provider, commandId) {
       projectId = project.id;
     }
   }
+  // Wake settings go only to agents that can use them; an invalid token floor blocks only an agent it applies to.
+  const { value: wakeValue, error: wakeError } = fields.wake.read();
+  const caps = wakeCaps({ provider, commandId });
+  if (wakeError && caps.autoClear && wakeValue.autoClear) { fields.openWake(); fields.errEl.textContent = wakeError; fields.errEl.style.display = ""; return; }
+  const wake = {};
+  if (caps.prompts && wakeValue.promptIds.length) wake.promptIds = wakeValue.promptIds;
+  if (caps.autoClear && wakeValue.autoClear) { wake.autoClear = true; wake.autoClearMinTokens = wakeValue.autoClearMinTokens; }
   const name = limitSessionName(fields.nameInput.value.trim()) || randomName();   // §L: a calm "Adjective Animal" default when none typed
   const anchor = pickerCtx && pickerCtx.anchor;
-  createSession(provider, cwd, name, projectId, commandId);   // project group's + spawns straight into it
+  createSession(provider, cwd, name, projectId, commandId, wake);   // project group's + spawns straight into it
   if (provider) { try { localStorage.setItem(MRU_KEY, provider); } catch {} }   // §L: MRU tracks built-ins only
-  pendingCreate = { anchor, mode, cwd: cwd || "", provider, commandId, rawName: fields.nameInput.value, rawPath: fields.pathInput ? fields.pathInput.value : "", projectChoice };
+  pendingCreate = { anchor, mode, cwd: cwd || "", provider, commandId, rawName: fields.nameInput.value, rawPath: fields.pathInput ? fields.pathInput.value : "", projectChoice, wake: wakeValue, wakeOpen: !!wakeSummary(wakeValue) };
   ctl.close();   // success closes; a name-conflict re-opens via onCreateRejected
 }
 // Re-open a rejected create with its inputs intact. Name conflicts are broadcast;
@@ -942,7 +969,7 @@ function onCreateRejected(msg, err) {
   toast.error({ title: nameConflict ? "Name taken" : err?.code === "folder_not_found" ? "Folder not found" : "Couldn't start session", body: msg,
     id: nameConflict ? "name-conflict" : "session-create", ...(nameConflict ? {} : { duration: 0 }) });
   if (!p.anchor || !p.anchor.isConnected) return;               // its + button is gone (group removed) — nothing to re-anchor
-  openPicker(p.anchor, p.mode, { errorMsg: msg, rawName: p.rawName, rawPath: p.rawPath, projectChoice: p.projectChoice, focusName: nameConflict });
+  openPicker(p.anchor, p.mode, { errorMsg: msg, rawName: p.rawName, rawPath: p.rawPath, projectChoice: p.projectChoice, focusName: nameConflict, wake: p.wake, wakeOpen: p.wakeOpen });
 }
 function openPicker(anchor, mode, opts = {}) {
   pendingCreate = null;
@@ -951,7 +978,7 @@ function openPicker(anchor, mode, opts = {}) {
   pickerHandle = openMenu(anchor, [{ render: (ctl) => buildPickerForm(ctl, mode, opts) }], {
     align: "end", className: "menu-form", returnFocus: anchor,
     pointerReturnFocus: terminalFocusTarget(), sourceEvent: opts.sourceEvent,
-    onClose: () => { pickerHandle = null; pickerCtx = null; pickerRefresh = null; },
+    onClose: () => { pickerHandle = null; pickerCtx = null; pickerRefresh = null; if (pickerWake) { pickerWake.dispose(); pickerWake = null; } },
   });
 }
 function hidePicker() { if (pickerHandle) pickerHandle.close(); }

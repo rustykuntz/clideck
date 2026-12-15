@@ -3,7 +3,8 @@ const https = require('https');
 const { open, readFile } = require('fs/promises');
 const { existsSync } = require('fs');
 const { resolve } = require('path');
-const { MAX_CONTENT_BYTES } = require('./content-store');
+const { setTimeout: delay } = require('timers/promises');
+const { MAX_CONTENT_BYTES, resolveFilePath } = require('./content-store');
 const { readPluginManifest } = require('./plugin-manifest');
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -15,9 +16,11 @@ function usage(pluginCommands = []) {
     '  clideck [--port <port>] [--host <loopback-host>] [--data-dir <folder>]',
     '  clideck --version',
     '  clideck agents [--all] [--json] [--url <url>]',
+    '  clideck pulse [--since <id>] [--before <id>] [--json]',
+    '  clideck pulse post <DECISION|BLOCKED|DONE|ALERT> "<message>"',
     '  clideck ask status [--all] [--json] [--url <url>]',
     '  clideck ask <target> <message> [--timeout 10m] [--url <url>]',
-    '  clideck ask <target> <message> --steer [--url <url>]',
+    '  clideck ask <target> <message> --steer [--timeout 10m] [--url <url>]',
     '  clideck monitor add --run <command> [--every 5m] [--wake <session>] [--resume-session]',
     '  clideck monitor list|read|pause|resume|remove|check|acknowledge [id] [--json]',
     '  clideck monitor --help',
@@ -26,7 +29,6 @@ function usage(pluginCommands = []) {
     '  clideck show <path> [--kind <kind>] [--url <url>]',
     '  clideck show --template > report.html',
     '  cat output | clideck show --stdin --kind <kind> --name <name>',
-    '  clideck prompt "<question>" [--options "a,b,c"] [--timeout 10m]',
     '  clideck annotate <image-file> [--timeout 10m]',
     '  clideck plugins [--all] [--json] [--url <url>]',
     '  clideck plugin info|enable|disable <id> [--json]',
@@ -41,6 +43,7 @@ function usage(pluginCommands = []) {
     'Use current addresses from agents, not old handoffs. last-active is recorded activity, not a shutdown time.',
     'Normal asks require an idle target and wait for its answer.',
     'If the target is working, --steer injects guidance immediately and returns without waiting.',
+    'While the user types, keep the same ask or steer command running. It retries until its timeout.',
     'Example: clideck ask "@project/agent" "Use the new constraint" --steer',
     'Show supports text, JSON, CSV, markdown, HTML, PDF, Mermaid, diff, image, and video files.',
   ];
@@ -71,9 +74,9 @@ function parseOptions(
   {
     allowTimeout = false,
     allowContent = false,
-    allowPromptOptions = false,
     allowSteer = false,
     allowAll = false,
+    allowCursor = false,
   } = {},
 ) {
   const options = {
@@ -84,7 +87,6 @@ function parseOptions(
     template: false,
     kind: '',
     name: '',
-    promptOptions: null,
     steer: false,
     all: false,
   };
@@ -92,6 +94,11 @@ function parseOptions(
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === '--json') options.json = true;
+    else if (allowCursor && ['--since', '--before'].includes(argument)) {
+      const id = args[++index];
+      if (!/^\d+$/.test(id) || !Number.isSafeInteger(Number(id))) throw Error(`${argument} requires a Pulse entry ID.`);
+      options[argument.slice(2)] = id;
+    }
     else if (allowAll && argument === '--all') options.all = true;
     else if (argument === '--url') {
       options.url = args[++index];
@@ -109,9 +116,6 @@ function parseOptions(
     } else if (allowContent && argument === '--name') {
       options.name = args[++index];
       if (!options.name) throw new Error('--name requires a value.');
-    } else if (allowPromptOptions && argument === '--options') {
-      options.promptOptions = args[++index];
-      if (!options.promptOptions) throw new Error('--options requires a value.');
     } else if (allowSteer && argument === '--steer') {
       options.steer = true;
     } else if (argument === '--help' || argument === '-h') options.help = true;
@@ -137,10 +141,10 @@ function oneLine(value, max = 160) {
 }
 
 function friendlyError(body, status, pathname) {
-  if (body.error === 'cancelled' && (pathname === '/prompt' || pathname === '/annotate')) {
+  if (body.error === 'cancelled' && pathname === '/annotate') {
     return 'User dismissed the question without answering. No option was selected.';
   }
-  if (body.error === 'timeout' && (pathname === '/prompt' || pathname === '/annotate')) {
+  if (body.error === 'timeout' && pathname === '/annotate') {
     return 'Timed out waiting for the user. Hint: the question is closed; ask again only if an answer is still needed.';
   }
   const messages = {
@@ -222,7 +226,9 @@ function requestJson(baseUrl, pathname, options = {}) {
           if (!responseBody || typeof responseBody !== 'object' || Array.isArray(responseBody)) {
             finish(rejectRequest, new Error('CliDeck returned an invalid response. The operation could not be confirmed; check before retrying.'));
           } else if (status < 200 || status >= 300 || responseBody.ok === false || responseBody.error) {
-            finish(rejectRequest, new Error(friendlyError(responseBody, status, pathname)));
+            const error = new Error(friendlyError(responseBody, status, pathname));
+            error.code = responseBody.error;
+            finish(rejectRequest, error);
           } else finish(resolveRequest, responseBody);
         });
       },
@@ -233,13 +239,21 @@ function requestJson(baseUrl, pathname, options = {}) {
         ? error
         : new Error(connectionMessage),
     ));
-    timer = setTimeout(() => {
+    const onTimeout = () => {
       const error = new Error('CliDeck request timed out. Hint: check the engine connection before retrying; an earlier request may still be running.');
       error.code = 'CLIDECK_TIMEOUT';
       request.destroy(error);
-    }, timeoutMs);
-    timer.unref?.();
-    request.end(requestBody);
+    };
+    if (requestBody?.pipe) {
+      request.setTimeout(timeoutMs, onTimeout);
+      requestBody.on('error', error => request.destroy(error));
+      request.on('close', () => requestBody.destroy());
+      requestBody.pipe(request);
+    } else {
+      timer = setTimeout(onTimeout, timeoutMs);
+      timer.unref?.();
+      request.end(requestBody);
+    }
   });
 }
 
@@ -261,8 +275,9 @@ function agentStatus(agent) {
 function formatAgents(agents, { all = false } = {}) {
   const addressCounts = new Map();
   for (const agent of agents) addressCounts.set(agent.address, (addressCounts.get(agent.address) || 0) + 1);
-  const row = (agent) => `${oneLine(agent.name || agent.id)} | ${agentStatus(agent)}`
-    + `${agent.caller ? ' self' : ''} | ${oneLine(agent.provider)}`
+  const row = (agent) => `${oneLine(agent.name || agent.id)} | ${agentStatus(agent)}${agent.caller ? ' self' : ''}`
+    + `${agent.previewIsCurrentTask ? ` · ${agent.lastPreview}` : ''}`
+    + ` | ${oneLine(agent.provider)}`
     + ` | ask=${JSON.stringify(agent.address)}${addressCounts.get(agent.address) > 1 ? ` id=${agent.id}` : ''}`
     + `${agent.supportsAsk === false ? ' no-ask' : ''}`
     + `${agent.lastActive ? ` | last-active=${agent.lastActive}` : ''}`;
@@ -278,6 +293,7 @@ function formatAgents(agents, { all = false } = {}) {
   } else lines = agents.map(row);
   if (!lines.length) lines.push('No sessions found.');
   lines.push(`Hint: ${all ? 'Use the printed ask address across projects.' : 'Use --all for other projects.'} Ask idle agents; --steer sends guidance to working agents without waiting.`);
+  lines.push('Team feed: clideck pulse | clideck pulse post TAG "message"');
   if (agents.some((agent) => agentStatus(agent) === 'dormant')) {
     lines.push('Hint: dormant = stopped, not a required role. Prefer live peers. last-active is recorded activity, not stop time.');
   }
@@ -362,6 +378,44 @@ async function runAgents(args, env, io) {
   const agents = await getAgents(options.url, requireCaller(env), options.all);
   io.stdout.write(options.json
     ? `${JSON.stringify(agents, null, 2)}\n` : `${formatAgents(agents, options)}\n`);
+}
+
+function pulseTime(at, now) {
+  const hours = Math.floor((now - at) / 3_600_000);
+  if (hours < 3) {
+    const date = new Date(at);
+    return [date.getHours(), date.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+  }
+  if (hours < 24) return `${hours} hours ago`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? '1 day ago' : `${days} days ago`;
+}
+
+async function runPulse(args, env, io) {
+  const help = 'clideck pulse [--since <id>] [--before <id>] [--json]\nclideck pulse post <DECISION|BLOCKED|DONE|ALERT> "message"';
+  const post = args[0] === 'post';
+  // A quoted message is literal, including text that looks like a CLI option.
+  const options = parseOptions(post ? args.slice(3) : args, env, { allowCursor: !post });
+  if (options.help) return io.stdout.write(help + '\n');
+  const caller = requireCaller(env);
+  if (post) {
+    const [, tag, message] = args;
+    if (!tag || message === undefined || options.positional.length) throw Error(help);
+    const result = await requestJson(options.url, '/api/pulse', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callerSessionId: caller, tag, message }),
+    });
+    if (options.json) io.stdout.write(JSON.stringify(result) + '\n');
+    return;
+  }
+  if (options.positional.length && (options.positional.length !== 1 || options.positional[0] !== 'all')) throw Error(help);
+  const query = new URLSearchParams({ callerSessionId: caller });
+  if (options.since) query.set('since', options.since);
+  if (options.before) query.set('before', options.before);
+  const page = await requestJson(options.url, '/api/pulse?' + query);
+  if (options.json) return io.stdout.write(JSON.stringify(page) + '\n');
+  const now = Date.now();
+  for (const row of page.entries) io.stdout.write(`${pulseTime(row.at, now)} | ${row.agent} | ${row.tag} | ${row.message}\n`);
 }
 
 function formatPlugins(plugins) {
@@ -508,21 +562,37 @@ async function runAsk(args, env, io) {
   if (!target || !message) throw new Error(usage());
   const callerId = requireCaller(env);
   const stopProgress = options.steer ? (() => {}) : startProgress({ ...options, target }, callerId, io);
+  const submit = (timeoutMs) => requestJson(options.url, '/api/session/ask', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      callerSessionId: callerId,
+      target,
+      text: message,
+      timeoutMs,
+      ...(options.steer && { steer: true }),
+    }),
+    timeoutMs: options.steer ? 5000 : timeoutMs + 5000,
+  });
+  let remaining = options.timeoutMs;
+  const deadline = Date.now() + remaining;
   try {
-    const body = await requestJson(options.url, '/api/session/ask', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        callerSessionId: callerId,
-        target,
-        text: message,
-        timeoutMs: options.timeoutMs,
-        ...(options.steer && { steer: true }),
-      }),
-      timeoutMs: options.steer ? 5000 : options.timeoutMs + 5000,
-    });
-    if (body.steered) io.stderr.write(`[clideck ask] steered "${target}".\n`);
-    else io.stdout.write(`${String(body.answer || '').trimEnd()}\n`);
+    while (remaining > 0) {
+      try {
+        const body = await submit(remaining);
+        if (body.steered) io.stderr.write(`[clideck ask] steered "${target}".\n`);
+        else io.stdout.write(`${String(body.answer || '').trimEnd()}\n`);
+        return;
+      } catch (error) {
+        if (error.code !== 'user_typing') throw error;
+        if (remaining === options.timeoutMs) {
+          io.stderr.write('[clideck ask] The user is typing. Nothing was sent. Keep this command running. It will retry automatically.\n');
+        }
+      }
+      await delay(Math.min(4000, Math.max(0, deadline - Date.now())));
+      remaining = Math.min(options.timeoutMs, deadline - Date.now());
+    }
+    throw new Error('Timed out waiting for a pause in user typing. Nothing was sent. Try the same command later if still needed.');
   } finally {
     stopProgress();
   }
@@ -565,7 +635,13 @@ ${css.trim()}
 </html>
 `);
   }
-  let content;
+  const sessionId = requireCaller(env);
+  const post = (content) => requestJson(options.url, '/show', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId, ...content }),
+  });
+  let content, shown;
   if (options.stdin) {
     if (options.positional.length || !options.kind || !options.name) {
       throw new Error('--stdin requires --kind and --name, with no file path.');
@@ -575,21 +651,26 @@ ${css.trim()}
       kind: options.kind,
       name: options.name,
     };
+    shown = await post(content);
   } else {
     if (options.positional.length !== 1 || options.name) throw new Error(usage());
-    content = {
-      path: resolve(process.cwd(), options.positional[0]),
-      ...(options.kind && { kind: options.kind }),
-    };
+    const { path } = await resolveFilePath(resolve(options.positional[0]), options.kind);
+    content = { path, ...(options.kind && { kind: options.kind }) };
+    const file = await open(path, 'r');
+    try {
+      shown = await post({ ...content, canUpload: true });
+      if (shown.upload) {
+        const query = new URLSearchParams({ sessionId, ...content });
+        shown = await requestJson(options.url, `/show?${query}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: file.createReadStream(),
+        });
+      }
+    } finally {
+      await file.close();
+    }
   }
-  const shown = await requestJson(options.url, '/show', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      sessionId: requireCaller(env),
-      ...content,
-    }),
-  });
   if (shown.kind === 'html') {
     // Discovery only: a bounded header read must never turn a successful preview into a failure.
     let header = content.payload;
@@ -607,30 +688,6 @@ ${css.trim()}
       io.stderr.write('To follow CliDeck\'s theme, start with: clideck show --template > report.html\n');
     }
   }
-}
-
-async function runPrompt(args, env, io) {
-  const options = parseOptions(args, env, {
-    allowTimeout: true,
-    allowPromptOptions: true,
-  });
-  if (options.help) return io.stdout.write(`${usage()}\n`);
-  const question = options.positional.join(' ').trim();
-  if (!question) throw new Error(usage());
-  const body = await requestJson(options.url, '/prompt', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      sessionId: requireCaller(env),
-      question,
-      ...(options.promptOptions !== null && {
-        options: options.promptOptions.split(',').map((value) => value.trim()),
-      }),
-      timeoutMs: options.timeoutMs,
-    }),
-    timeoutMs: options.timeoutMs + 5000,
-  });
-  io.stdout.write(String(body.value ?? ''));
 }
 
 async function runAnnotate(args, env, io) {
@@ -667,12 +724,12 @@ async function run(args, env = process.env, io = process) {
   }
   const [command, ...rest] = commandArgs;
   if (command === 'agents') return runAgents(rest, commandEnv, io);
+  if (command === 'pulse') return runPulse(rest, commandEnv, io);
   if (command === 'ask') return runAsk(rest, commandEnv, io);
   if (command === 'monitor') return require('./monitor-cli').runMonitorCli(rest, commandEnv, io, requestJson);
   if (command === 'errors') return runErrors(rest, commandEnv, io);
   if (command === 'notify') return runNotify(rest, commandEnv, io);
   if (command === 'show') return runShow(rest, commandEnv, io);
-  if (command === 'prompt') return runPrompt(rest, commandEnv, io);
   if (command === 'annotate') return runAnnotate(rest, commandEnv, io);
   if (command === 'plugins') return runPlugins(rest, commandEnv, io);
   if (command === 'plugin') return runPluginAdmin(rest, commandEnv, io);

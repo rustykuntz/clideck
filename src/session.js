@@ -92,6 +92,7 @@ class AgentSession extends EventEmitter {
     this.menu = [];
     this.menuContext = '';
     this.menuMultiSelect = false;
+    this.menuEntered = false;
     this.menuKey = JSON.stringify({ choices: [], context: '' });
     this.turnOpen = false;
     this.pendingFinal = false;
@@ -437,6 +438,10 @@ class AgentSession extends EventEmitter {
     const menu = detectMenuDetails(lines);
     const menuKey = JSON.stringify(menu);
     if (menuKey !== this.menuKey) {
+      // Enter on a multi-select question can tick an option, open the next
+      // question or submit. Only when the question then goes away was it
+      // submitted, and the turn continues. Esc leaves the session idle.
+      const submitted = this.menuMultiSelect && this.menuEntered && !menu.choices.length;
       this.menu = menu.choices;
       this.menuContext = menu.context;
       this.menuMultiSelect = menu.multiSelect === true;
@@ -448,6 +453,8 @@ class AgentSession extends EventEmitter {
         ...(menu.choices.length && { context: menu.context }),
         ...(this.menuMultiSelect && { multiSelect: true }),
       });
+      if (!menu.choices.length) this.menuEntered = false;
+      if (submitted && this.turnOpen && !this.pendingFinal) this.setStatus('working');
       if (menu.choices.length) this.setStatus('idle');
     }
 
@@ -889,8 +896,13 @@ class AgentSession extends EventEmitter {
       this.setStatus('working');
     }
     // Menu approval continues the current turn, regardless of how it was submitted.
-    // In a multi-select question these keys only tick options; the screen and
-    // hooks report when it is submitted.
+    // In a multi-select question these keys may only tick options, so
+    // analyzeScreen waits for the question to go away after Enter. Other keys
+    // may arrive before that is drawn, so only dismissing it clears the flag.
+    if (this.menuMultiSelect) {
+      if (/[\r\n]/.test(input)) this.menuEntered = true;
+      else if (input === '\x1b' || input === '\x03') this.menuEntered = false;
+    }
     if (this.menu.length && this.turnOpen && !this.menuMultiSelect && /[\r\n0-9]/.test(input)) {
       this.beginTurn();
       this.setStatus('working');

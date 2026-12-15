@@ -1,8 +1,8 @@
 const { execFileSync } = require('child_process');
 const { randomBytes } = require('crypto');
-const { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('fs');
+const { copyFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } = require('fs');
 const { tmpdir } = require('os');
-const { basename, join } = require('path');
+const { basename, delimiter, join } = require('path');
 const { pathToFileURL } = require('url');
 const { augmentedPath } = require('./custom-command');
 
@@ -56,27 +56,42 @@ const majorVersions = new Map();
 // OpenCode binary itself is asked: a wrapper such as `npx` or `bunx` would
 // report its own version, and Node will not run a Windows .cmd shim without a
 // shell. Anything else returns null and gets the 2.x launch. The answer is
-// cached for the life of the engine.
+// cached until the binary changes, so updating OpenCode takes effect.
 function isOpenCodeBinary(command) {
   return /^opencode(?:\.exe)?$/i.test(basename(String(command || '')));
 }
 
+function binaryIdentity(command, path) {
+  const candidates = basename(command) === command
+    ? path.split(delimiter).flatMap((dir) => [join(dir, command), join(dir, `${command}.exe`)])
+    : [command];
+  for (const file of candidates) {
+    try {
+      const stat = statSync(file);
+      if (stat.isFile()) return [file, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+    } catch {}
+  }
+  return command;
+}
+
 function opencodeMajorVersion(command) {
   if (!isOpenCodeBinary(command)) return null;
-  if (majorVersions.has(command)) return majorVersions.get(command);
+  const path = augmentedPath(process.env.PATH);
+  const identity = binaryIdentity(command, path);
+  if (majorVersions.has(identity)) return majorVersions.get(identity);
   let major = null;
   try {
     const output = execFileSync(command, ['--version'], {
       encoding: 'utf8',
       timeout: 3000,
       stdio: ['ignore', 'pipe', 'ignore'],
-      env: { ...process.env, PATH: augmentedPath(process.env.PATH) },
+      env: { ...process.env, PATH: path },
     });
     const match = String(output).match(/(\d+)\.\d+\.\d+/);
     if (match) major = Number(match[1]);
   } catch {}
   // Only cache a real answer, so an install after a failed check is seen.
-  if (major !== null) majorVersions.set(command, major);
+  if (major !== null) majorVersions.set(identity, major);
   return major;
 }
 

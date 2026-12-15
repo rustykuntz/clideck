@@ -40,14 +40,16 @@ export default {
 
     async function isTopLevel(sessionID) {
       if (topLevel.has(sessionID)) return topLevel.get(sessionID);
-      let result = false;
       try {
         const response = await ctx.session.get({ sessionID });
         const session = response?.data ?? response;
-        result = Boolean(session?.id) && !session.parentID;
-      } catch {}
-      topLevel.set(sessionID, result);
-      return result;
+        // Remember only real answers, so a failed lookup is tried again next run.
+        if (!session?.id) return false;
+        topLevel.set(sessionID, !session.parentID);
+        return !session.parentID;
+      } catch {
+        return false;
+      }
     }
 
     function adopt(sessionID) {

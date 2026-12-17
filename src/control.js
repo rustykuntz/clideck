@@ -21,6 +21,7 @@ const CONTROL_TYPES = new Set([
   'session.rename',
   'session.resume',
   'session.restart',
+  'session.clear',
   'session.mute',
   'session.readAloud',
   'session.setProject',
@@ -180,7 +181,7 @@ function hasValidControlFields(message) {
   if (message.type === 'session.mute') return typeof message.muted === 'boolean';
   if (message.type === 'session.readAloud') return typeof message.enabled === 'boolean';
   if (message.type === 'session.setProject') return isProjectId(message.projectId);
-  return message.type === 'session.close';
+  return message.type === 'session.close' || message.type === 'session.clear';
 }
 
 module.exports = {

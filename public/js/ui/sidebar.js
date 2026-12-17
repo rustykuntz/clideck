@@ -3,7 +3,7 @@
 // status dot). Coral needs-you wins the eye; unread spends no hue (bold + neutral badge).
 // Dormant (persisted) sessions group the same way and can be resumed or closed.
 import { store, rowTimeOf } from "../store.js";
-import { createSession, resumeSession, renameSession, closeSession, openProject, updateConfig, deleteProject, checkAvailability } from "../ws.js";
+import { createSession, resumeSession, clearConversation, renameSession, closeSession, openProject, updateConfig, deleteProject, checkAvailability } from "../ws.js";
 import { sessionFace, PROVIDER_LIST, DEFAULT_PROVIDER } from "../providers-ui.js";
 import { esc, firstLine, relTime, relTimeShort, shortId, h, basename, projectLabels, inlineRename, copyText, askAddress, PROJECT_COLORS, SESSION_NAME_MAX, limitSessionName } from "../util.js";
 import { openSessionMenu } from "./session-menu.js";
@@ -15,7 +15,8 @@ import { openFolderPicker } from "./folder-picker.js";
 import { openPromptLibrary } from "./prompts.js";
 import { openPulse, PULSE_ICON } from "./pulse.js";
 import { openProjectCreator } from "./project-creator.js";
-import { buildWakeSettings, wakeCaps, wakeSummary } from "./wake-settings.js";
+import { buildWakeSettings, wakeCaps, hasWakeCaps, wakeSummary } from "./wake-settings.js";
+import { restartWithTheme } from "../terminal-themes.js";
 import { initDrag, wasDragging } from "./drag.js";
 import { startBounce } from "./bounce.js";
 import { openSettings } from "./settings.js";
@@ -161,7 +162,7 @@ function createGroup(key, kind, meta) {
   const wrap = h("div", "new-wrap");
   const plus = h("button", "new-btn sm", "+"); plus.title = "New session here";
   wrap.appendChild(plus);
-  if (isPrev) actions.append(gmenuBtn);                 // no folder / + on the graveyard — just Clear dormant
+  if (isPrev) actions.append(gmenuBtn);                 // no folder / + on the graveyard — just Delete dormant
   else actions.append(folderBtn, ...(pulseBtn ? [pulseBtn] : []), gmenuBtn, wrap);
   head.append(chev, dot, name, count, actions);
   const rowsEl = h("div", "rows");
@@ -274,18 +275,23 @@ function toggleCollapse(key) {
 function loadCollapsed() { try { return new Set(JSON.parse(localStorage.getItem("clideck.collapsed") || "[]")); } catch { return new Set(); } }
 function saveCollapsed(set) { try { localStorage.setItem("clideck.collapsed", JSON.stringify([...set])); } catch {} }
 
-// ── group menus + dormant operations (keyed by groupKey; project groups get the full Color/Rename/Delete set) ──
+// ── group menus + bulk operations (keyed by groupKey; project groups get the full Color/Rename/Delete set) ──
 function groupLabel(key) { const g = groups.get(key); return (g && g.name.textContent) || "group"; }
-function dormantIdsIn(key) {
+function idsIn(key, match) {
   const g = groups.get(key); if (!g) return [];
-  return [...g.ids].filter((id) => { const s = store.sessions.get(id); return s && s.live === false; });
+  return [...g.ids].filter((id) => { const s = store.sessions.get(id); return s && match(s); });
 }
-// The dormant-ops trio, shared by cwd and project menus.
-function dormantItems(key) {
-  const n = dormantIdsIn(key).length;
+const dormantIdsIn = (key) => idsIn(key, (s) => s.live === false);
+// Running agents only: a shell or custom command looks idle while a quiet server runs in it.
+const activeIdsIn = (key) => idsIn(key, (s) => s.live !== false && hasWakeCaps(s));
+// The bulk operations, shared by cwd and project menus.
+function bulkItems(key) {
+  const dormant = dormantIdsIn(key).length, active = activeIdsIn(key).length;
   return [
-    { label: "Start all dormant", disabled: !n, onSelect: (c) => { c.close(); startAllDormant(key); } },
-    { label: "Clear dormant", danger: true, disabled: !n, onSelect: (c) => c.replace(clearConfirmItems(key)) },
+    { label: "Start all dormant", disabled: !dormant, onSelect: (c) => { c.close(); startAllDormant(key); } },
+    { label: "Restart all active", disabled: !active, onSelect: (c) => c.replace(activeConfirmItems(key, "Restart", restartAllActive)) },
+    { label: "Clear all active", disabled: !active, onSelect: (c) => c.replace(activeConfirmItems(key, "Clear", clearAllActive)) },
+    { label: "Delete dormant", danger: true, disabled: !dormant, onSelect: (c) => c.replace(deleteDormantConfirm(key)) },
   ];
 }
 function cwdMenuItems(key) {
@@ -293,14 +299,14 @@ function cwdMenuItems(key) {
   return [
     { label: "Open folder", onSelect: (c) => { c.close(); openProject(g ? g.cwd : ""); } },
     { separator: true },
-    ...dormantItems(key),
+    ...bulkItems(key),
   ];
 }
-// Previous Sessions (§E): just the dormant-clear flow (a count-confirm) — the graveyard has no folder/spawn.
+// Previous Sessions (§E): just the dormant-delete flow (a count-confirm) — the graveyard has no folder/spawn.
 function previousMenuItems(key) {
   const n = dormantIdsIn(key).length;
   return [
-    { label: "Clear dormant", danger: true, disabled: !n, onSelect: (c) => c.replace(clearConfirmItems(key)) },
+    { label: "Delete dormant", danger: true, disabled: !n, onSelect: (c) => c.replace(deleteDormantConfirm(key)) },
   ];
 }
 // A live colour strip + Rename + folder/dormant ops + a confirming Delete (engine cascades the sessions).
@@ -312,7 +318,8 @@ function projectMenuItems(key) {
     { separator: true },
     { label: "Rename", onSelect: (c) => { c.close(); startProjectRename(p.id); } },
     { label: "Open folder", disabled: !p.path, onSelect: (c) => { c.close(); openProject(p.path); } },
-    ...dormantItems(key),
+    { separator: true },
+    ...bulkItems(key),
     { separator: true },
     { label: "Delete project", danger: true, onSelect: (c) => c.replace(projectDeleteConfirm(key)) },
   ];
@@ -337,13 +344,23 @@ function projectDeleteConfirm(key) {
     { label: "Delete project", danger: true, onSelect: (c) => { c.close(); if (p) deleteProject(p.id); } },
   ];
 }
-function clearConfirmItems(key) {
-  const n = dormantIdsIn(key).length;
-  const g = groups.get(key), back = g && g.kind === "project" ? projectMenuItems : g && g.kind === "previous" ? previousMenuItems : cwdMenuItems;
+function groupMenuItems(key) {
+  const g = groups.get(key);
+  return g && g.kind === "project" ? projectMenuItems(key) : g && g.kind === "previous" ? previousMenuItems(key) : cwdMenuItems(key);
+}
+const countSessions = (n, kind) => `${n} ${kind} session${n === 1 ? "" : "s"}`;
+function deleteDormantConfirm(key) {
   return [
-    { label: `Clear ${n} dormant session${n === 1 ? "" : "s"}?`, caption: true },
-    { label: "Cancel", onSelect: (c) => c.replace(back(key)) },
-    { label: "Clear", danger: true, onSelect: (c) => { c.close(); clearDormant(key); } },
+    { label: `Delete ${countSessions(dormantIdsIn(key).length, "dormant")}?`, caption: true },
+    { label: "Cancel", onSelect: (c) => c.replace(groupMenuItems(key)) },
+    { label: "Delete", danger: true, onSelect: (c) => { c.close(); deleteDormant(key); } },
+  ];
+}
+function activeConfirmItems(key, verb, run) {
+  return [
+    { label: `${verb} ${countSessions(activeIdsIn(key).length, "active")}? Busy ones are skipped.`, caption: true },
+    { label: "Cancel", onSelect: (c) => c.replace(groupMenuItems(key)) },
+    { label: verb, danger: true, onSelect: (c) => { c.close(); run(key); } },
   ];
 }
 function actionItems(actions) {
@@ -357,7 +374,7 @@ async function toggleGroupMenu(key, btn, sourceEvent) {
   if (btn.getAttribute("aria-expanded") === "true") { closeMenu(); return; }
   const g = groups.get(key); if (!g) return;
   btn.setAttribute("aria-expanded", "true");
-  let items = g.kind === "project" ? projectMenuItems(key) : g.kind === "previous" ? previousMenuItems(key) : cwdMenuItems(key);
+  let items = groupMenuItems(key);
   if (g.kind === "project" && hasActions("project.menu")) {
     const project = projectById(g.projectId);
     const actions = await resolveActions("project.menu", { surface: "project", selection: { text: "", surface: "project" }, session: null, project });
@@ -388,26 +405,41 @@ function startProjectRename(id) {
   });
 }
 
-// Resume every dormant session in the group, staggered 1s so the engine isn't hit all at once; one same-id
-// toast tracks progress and auto-dismisses on the last one. Ids that woke up meanwhile are skipped (v1 app.js:628-637).
-function startAllDormant(key) {
-  const ids = dormantIdsIn(key);
+// Run one action over many sessions, staggered 1s so the engine isn't hit all at once. `act(session)` gives
+// "done", "skipped" or "failed". One same-id toast tracks progress and auto-dismisses after the last one.
+function runStaggered(key, ids, title, verb, act) {
   if (!ids.length) return;
-  const label = groupLabel(key), total = ids.length, tid = "start-all:" + key;
-  let done = 0;
-  const progress = () => toast.info({ id: tid, title: "Resuming " + label, body: done + " / " + total + " resumed", duration: done >= total ? 2600 : 0 });
+  const tally = { done: 0, skipped: 0, failed: 0 }, heading = title + " " + groupLabel(key);
+  const progress = () => {
+    const ended = tally.done + tally.skipped + tally.failed, finished = ended === ids.length;
+    const body = finished
+      ? [tally.done + " " + verb, tally.skipped && tally.skipped + " skipped (busy)", tally.failed && tally.failed + " failed"].filter(Boolean).join(", ")
+      : ended + " / " + ids.length;
+    toast[finished && tally.failed ? "warn" : "info"]({ id: title + ":" + key, title: heading, body, duration: finished ? 4000 : 0 });
+  };
   progress();
-  ids.forEach((id, i) => setTimeout(() => {
+  ids.forEach((id, i) => setTimeout(async () => {
     const s = store.sessions.get(id);
-    if (s && s.live === false) resumeSession(id);     // skip anything that woke up in the meantime
-    done++; progress();
+    tally[s ? await act(s) : "skipped"]++;
+    progress();
   }, i * 1000));
 }
-function clearDormant(key) {
+function startAllDormant(key) {
+  runStaggered(key, dormantIdsIn(key), "Resuming", "resumed", (s) => { if (s.live === false) resumeSession(s.id); return "done"; });
+}
+// Checked at each session's own turn, so one that became busy meanwhile is left alone.
+const isBusy = (s) => s.live === false || s.status !== "idle" || s.menu.length > 0;
+function restartAllActive(key) {
+  runStaggered(key, activeIdsIn(key), "Restarting", "restarted", (s) => { if (isBusy(s)) return "skipped"; restartWithTheme(s.id); return "done"; });
+}
+function clearAllActive(key) {
+  runStaggered(key, activeIdsIn(key), "Clearing", "cleared", (s) => (isBusy(s) ? "skipped" : clearConversation(s.id)));
+}
+function deleteDormant(key) {
   const ids = dormantIdsIn(key);
   if (!ids.length) return;
   ids.forEach((id) => closeSession(id));              // engine removes the persisted entry → session.closed (v1 app.js:729-758)
-  toast.info({ id: "clear:" + key, title: "Cleared", body: ids.length + " dormant session" + (ids.length === 1 ? "" : "s") + " removed" });
+  toast.info({ id: "delete:" + key, title: "Deleted", body: countSessions(ids.length, "dormant") });
 }
 // Open-folder result is requester-only: on failure the engine flags fallback:'copy' → copy the path + toast (v1 app.js:294-318).
 function onOpenResult(res) {
@@ -586,6 +618,11 @@ function clearAll() {
 // message (shells, dormant) — used instead of the live terminal tail, which the user's typing can corrupt.
 function cwdPath(s) { return (s.cwd || "").replace(/^(\/Users\/[^/]+|\/home\/[^/]+)/, "~"); }
 
+function idlePreview(s) {
+  if (s.awaitingFirstReply) return cwdPath(s);
+  return firstLine(s.lastAgentMessage) || firstLine(s.latestAgent) || cwdPath(s);
+}
+
 function renderRow(id) {
   const r = rows.get(id); const s = store.sessions.get(id);
   if (!r || !s) return;
@@ -604,7 +641,7 @@ function renderRow(id) {
     if (r.presence.className !== "presence sleep") r.presence.className = "presence sleep";
     r.root.classList.remove("needs", "working", "is-idle", "unread");
     setBounce(r, false);   // asleep never animates
-    if (!editing) { r.ptext.textContent = firstLine(s.lastAgentMessage) || firstLine(s.latestAgent) || cwdPath(s) || "Asleep — history preserved"; r.preview.classList.remove("live"); }
+    if (!editing) { r.ptext.textContent = idlePreview(s) || "Asleep — history preserved"; r.preview.classList.remove("live"); }
     r.badge.style.display = "none";
     r.actions.style.display = "";
     // "asleep" restated what the row already says (dimmed, zzz dot, Resume). The slot above Resume now
@@ -626,8 +663,8 @@ function renderRow(id) {
     // Preview source is the agent's message, never the live terminal tail — so deletes/pastes/keystrokes at the
     // prompt can't corrupt what the panel shows. Working → the live agent line; idle → the finalized last message.
     if (s.attention) prev = firstLine(s.menuContext) || "Waiting on your approval";
-    else if (s.status === "working") { prev = firstLine(s.latestAgent) || firstLine(s.lastAgentMessage) || "working…"; live = true; }
-    else prev = firstLine(s.lastAgentMessage) || firstLine(s.latestAgent) || cwdPath(s) || (s.status ? "ready" : "starting…");
+    else if (s.status === "working") { prev = firstLine(s.latestAgent) || "working…"; live = true; }
+    else prev = idlePreview(s) || (s.status ? "ready" : "starting…");
     r.ptext.textContent = prev; r.preview.classList.toggle("live", live);
   }
   // The balls ARE the working signal (v1's language). Not while needs-you (that's blocked, not thinking) and

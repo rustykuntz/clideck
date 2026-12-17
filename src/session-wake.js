@@ -29,7 +29,9 @@ function betweenWakes(session, reservation = null) {
 function autoClearAt(session) {
   if (!session.autoClear || !session.provider.resetCommand || session.freshConversation || session.awaitingNativeIdle
     || !session.completedAt || session.wakeTokens == null || session.wakeTokens < IDLE_MIN_TOKENS) return Infinity;
-  return session.wakeTokens >= session.autoClearMinTokens ? session.completedAt : session.completedAt + IDLE_MS;
+  const due = session.wakeTokens >= session.autoClearMinTokens ? session.completedAt : session.completedAt + IDLE_MS;
+  // The user may be mid-conversation, so their last key press or message always gets the idle wait.
+  return session.userActiveAt ? Math.max(due, session.userActiveAt + IDLE_MS) : due;
 }
 
 function firstMessage(session, text) {

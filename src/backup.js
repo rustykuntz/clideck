@@ -79,6 +79,8 @@ function sessionDefinition(v) {
       && Number.isSafeInteger(state.completedAt) && state.completedAt >= 0
       && (state.usedTokens === null || (Number.isSafeInteger(state.usedTokens) && state.usedTokens >= 0)));
     out.wakeState = { freshConversation: state.freshConversation, completedAt: state.completedAt, usedTokens: state.usedTokens };
+    if (Number.isSafeInteger(state.userActiveAt) && state.userActiveAt >= 0) out.wakeState.userActiveAt = state.userActiveAt;
+    if (typeof state.awaitingFirstReply === 'boolean') out.wakeState.awaitingFirstReply = state.awaitingFirstReply;
   }
   for (const key of ['name', 'resumeHandle', 'transcriptPath', 'commandLabel', 'createdAt', 'lastActive']) {
     if (v[key] !== undefined) {

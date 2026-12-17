@@ -63,6 +63,8 @@ function latestAgentText(lines, userPrompts = []) {
 }
 
 function hasInputPrompt(lines) {
+  // Codex draws its prompt while it is still loading a saved conversation, but ignores Enter.
+  if (lines.slice(-12).some((line) => /^\s*Resuming session(?:…|\.{3})\s*$/u.test(line))) return false;
   return lines.slice(-8).some((line) => /^\s*›(?:\s|\u00a0|$)/u.test(line));
 }
 
@@ -75,6 +77,15 @@ function hasInputCommand(lines, command) {
   const expected = String(command || '').trim();
   const prompt = lines.slice(-8).findLast(line => /^\s*›(?:\s|$)/u.test(line));
   return !!prompt && prompt.replace(/^\s*›\s*/u, '').trim() === expected;
+}
+
+// Enter runs the typed command, or the one highlighted in the slash menu above a partial name.
+function submitsCommand(lines, command) {
+  if (hasInputCommand(lines, command)) return true;
+  const tail = lines.map(line => line.match(/^\s*›\s*(\/\S*)(.*)$/u)).filter(Boolean).slice(-2);
+  if (tail.length < 2) return false;
+  const [picked, typed] = tail;
+  return picked[1] === command && /^\s{2,}\S/.test(picked[2]) && !typed[2].trim() && command.startsWith(typed[1]);
 }
 
 function startupModel(lines) {
@@ -96,5 +107,6 @@ module.exports = {
   hasInputPrompt,
   hasSettledPrompt,
   hasInputCommand,
+  submitsCommand,
   startupModel,
 };

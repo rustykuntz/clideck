@@ -2,6 +2,7 @@ const http = require('http');
 const { serverUrl } = require('./hook-url');
 const { existsSync } = require('fs');
 const { WebSocketServer, WebSocket } = require('ws');
+const { randomUUID } = require('crypto');
 const { AgentSession } = require('./session');
 const {
   AskCoordinator,
@@ -45,6 +46,7 @@ const { TaskManager } = require('./task-manager');
 const { Monitors } = require('./monitors');
 const { createMonitorDelivery } = require('./monitor-delivery');
 const { wakeSettings } = require('./session-wake');
+const { hasNonemptyFile } = require('./transcript-file');
 const { withModel, providerModels } = require('./session-model');
 const { createSessionDelivery } = require('./session-delivery');
 const { AgentErrors } = require('./agent-errors');
@@ -203,7 +205,7 @@ class HeadlessServer {
       sessions: this.sessions,
     });
     this.askCoordinator = options.askCoordinator
-      || new AskCoordinator((event) => this.broadcast(event));
+      || new AskCoordinator((event) => this.broadcast(event), reply => this.reportLateReply(reply));
     this.agentErrors = new AgentErrors({ dataDir: this.persistence.dataDir,
       deliver: createSessionDelivery(this), onChange: event => this.broadcast(event),
       isRelevant: row => Boolean(this.persistence.get(row.sessionId)) && (row.key.startsWith('monitor:')
@@ -472,7 +474,11 @@ class HeadlessServer {
     delete providerOptions.resumeHandle;
     // Native CLIs resolve their own conversation IDs. A missing cached transcript
     // path (notably after a v1 import) must never silently turn Resume into New.
-    const resumed = Boolean(entry.resumeHandle
+    // These CLIs write the transcript on the first message. Resuming an unused
+    // conversation makes the CLI exit with an error, so start a new one.
+    const unused = provider.requiresResumeTranscript && entry.wakeState?.freshConversation
+      && !hasNonemptyFile(entry.transcriptPath);
+    const resumed = Boolean(entry.resumeHandle && !unused
       && (provider.id !== 'custom-command' || provider.canResume));
     if (resumed) providerOptions.resumeHandle = entry.resumeHandle;
     return { providerOptions, resumed };
@@ -623,6 +629,16 @@ class HeadlessServer {
       live.scheduleAutoClear();
     }
     this.broadcast(this.sessionSnapshot(id));
+  }
+
+  async clearSession(id, socket) {
+    const result = await this.sessions.get(id)?.clearConversation();
+    this.sendControlResult(socket, {
+      type: 'session.clear.result',
+      sessionId: id,
+      success: result?.ok === true,
+      ...(!result?.ok && { error: result?.error || 'session_not_live' }),
+    });
   }
 
   async restartSession(message, settings = {}) {
@@ -834,6 +850,7 @@ class HeadlessServer {
       lastActive: entry.lastActive,
       bracketedPaste: false,
       projectId: entry.projectId ?? null,
+      awaitingFirstReply: entry.wakeState?.awaitingFirstReply === true,
       ...(entry.lastAgentAt && { lastAgentAt: entry.lastAgentAt }),
       ...(entry.lastUserAt && { lastUserAt: entry.lastUserAt }),
       ...(entry.commandId && {
@@ -1300,6 +1317,10 @@ class HeadlessServer {
       });
       return;
     }
+    if (message.type === 'session.clear') {
+      this.clearSession(message.sessionId, socket);
+      return;
+    }
     if (message.type === 'session.mute') {
       this.setSessionMute(message.sessionId, message.muted);
       return;
@@ -1737,6 +1758,11 @@ class HeadlessServer {
 
     try {
       const payload = await readJson(req, match[2] === 'user' ? MAX_CONTROL_TEXT * 6 + 4096 : undefined);
+      // The process can be replaced while the request body is arriving.
+      if (session.restarting || this.sessions.get(session.id) !== session) {
+        res.writeHead(204).end();
+        return;
+      }
       if (session.provider.acceptsHook && !session.provider.acceptsHook(session, match[2], payload)) {
         res.writeHead(204).end();
         return;
@@ -1830,7 +1856,7 @@ class HeadlessServer {
       return;
     }
 
-    const source = caller ? { fromId: caller.entry.id, fromName: caller.entry.name || '' } : undefined;
+    const source = caller ? { fromId: caller.entry.id, fromName: caller.entry.name || '', question: request.text } : undefined;
     const text = caller
       ? `[CliDeck ${request.steer ? 'steer' : 'ask'} from ${sessionAddress(caller.entry, projects)}]\n\n${request.text}`
       : request.text;
@@ -1847,8 +1873,23 @@ class HeadlessServer {
     );
     const statusCode = result.ok ? 200
       : result.error === 'timeout' ? 504
-        : ['busy', 'unavailable', 'target_closed', 'user_typing', 'delivery_interrupted'].includes(result.error) ? 409 : 500;
+        : ['busy', 'unavailable', 'target_closed', 'no_reply', 'user_typing', 'delivery_interrupted'].includes(result.error) ? 409 : 500;
     sendJson(res, statusCode, result);
+  }
+
+  // The ask already returned a timeout. Its reply waits for the caller to be idle and is sent once.
+  reportLateReply({ fromId, toId, question, sentAt, answer }) {
+    const entry = this.persistence.get(toId);
+    if (!entry || !this.persistence.get(fromId)) return;
+    const from = sessionAddress(entry, this.configStore.get().projects);
+    const asked = question.replace(/\s+/g, ' ').trim();
+    const time = new Date(sentAt).toTimeString().slice(0, 5);
+    this.agentErrors.report({
+      key: `ask:${randomUUID()}`, sessionId: fromId, operation: `late ask reply from ${from}`.slice(0, 100), text: 'Late ask reply.',
+      message: `[CliDeck late reply from ${from}]\n`
+        + `Your ask from ${time} timed out, but the agent has now finished it. Do not resend it.\n`
+        + `You asked: ${JSON.stringify(asked.length > 200 ? `${asked.slice(0, 199)}…` : asked)}\n\n${answer}`,
+    });
   }
 
   async handleAnnotate(req, res) {

@@ -50,6 +50,7 @@ function resetBeforeWake(session, deliver, nativeInput) {
     session.pendingSubmission = null;
     if (session.provider.id === 'codex') session.awaitingClearHook = true;
     session.resetConversation();
+    session.clearedHandle = oldHandle;
     resolve(pending.deliver() ?? { ok: true });
   }
   const timer = setTimeout(() => {

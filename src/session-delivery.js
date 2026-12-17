@@ -11,14 +11,18 @@ function createSessionDelivery(server, now = Date.now) {
     let session = server.sessions.get(entry.id);
     if (!session || session.closed) {
       if (!delivery.resumeSession) return { state: 'waiting', retryAfterMs: 60_000, message: 'Session stopped. Resume it, or enable “Resume stopped session”.' };
-      if (!entry.resumeHandle) return { state: 'error', message: 'No saved conversation to resume. Open the session manually first.' };
+      // A conversation cleared but never used may have no native ID yet. Opening it loses nothing.
+      if (!entry.resumeHandle && !entry.wakeState?.freshConversation) return { state: 'error', message: 'No saved conversation to resume. Open the session manually first.' };
       if (delivery.pending.resumeAttemptAt) return { state: 'error', message: 'Automatic resume did not stay open. Open the session manually; another resume will not be attempted for this finding.' };
       checkpoint({ resumeAttemptAt: now(), resumeHandle: entry.resumeHandle });
       session = server.resumeSession(entry.id);
       if (!session) return { state: 'error', message: 'Could not resume the saved session. Open it manually.' };
     }
-    if (delivery.pending.resumeHandle && server.persistence.get(entry.id)?.resumeHandle !== delivery.pending.resumeHandle) {
-      return { state: 'uncertain', message: 'The resumed conversation changed. Check the session before clearing this finding.' };
+    const currentHandle = server.persistence.get(entry.id)?.resumeHandle || '';
+    if (delivery.pending.resumeHandle && currentHandle !== delivery.pending.resumeHandle) {
+      // Auto-clear can run as soon as the session resumes. Follow its new conversation.
+      if (session.clearedHandle === delivery.pending.resumeHandle) checkpoint({ resumeHandle: currentHandle });
+      else return { state: 'uncertain', message: 'The resumed conversation changed. Check the session before clearing this finding.' };
     }
     if (!session.status) return { state: 'waiting', message: delivery.pending.resumeAttemptAt && now() - delivery.pending.resumeAttemptAt > 90_000
       ? 'Session has not become ready. Check its terminal for login or startup prompts.' : 'Waiting for the session to finish starting.' };

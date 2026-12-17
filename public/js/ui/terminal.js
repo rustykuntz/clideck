@@ -765,7 +765,7 @@ function paintHeaderTelemetry(session) {
   }
   const last = document.getElementById("th-last");
   if (!last) return;
-  const at = session.lastAgentAt;
+  const at = session.awaitingFirstReply ? null : session.lastAgentAt;
   clearTimeout(replyTimer);
   last.hidden = !at;
   if (!at) return;

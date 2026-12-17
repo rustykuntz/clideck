@@ -108,6 +108,18 @@ export function restartSession(id, theme) {
   send({ type: "session.restart", sessionId: id, theme: theme === "light" || theme === "dark" ? theme : resolvedTheme(), cols: store.termCols, rows: store.termRows });
 }
 
+// Clear this session's conversation (engine `session.clear` → requester-only session.clear.result). Resolves to
+// "done", "skipped" (busy, or an unsent draft) or "failed". Never queued offline: a late clear is a surprise.
+export function clearConversation(id) {
+  if (!store.connected) return Promise.resolve("failed");
+  return new Promise((resolve) => {
+    const finish = (outcome) => { offResult(); offConnection(); resolve(outcome); };
+    const offResult = store.on("session:clearResult", (ev) => { if (ev.sessionId === id) finish(ev.success ? "done" : ev.error === "busy" ? "skipped" : "failed"); });
+    const offConnection = store.on("connection", (up) => { if (!up) finish("failed"); });
+    send({ type: "session.clear", sessionId: id });
+  });
+}
+
 // The engine applies settings together, restarting only for a changed provider or model.
 export function updateSession(id, patch) { send({ type: "session.update", sessionId: id, ...patch }); }
 

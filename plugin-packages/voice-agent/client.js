@@ -107,7 +107,7 @@ export function activate(api) {
   cleanups.push(api.registerWorkspace({ id: VOICE, title: 'Talk to this session', src: '/plugins/voice-agent/public/voice.html' }),
     api.registerWorkspace({ id: CALLS, title: 'Phone calls', src: '/plugins/voice-agent/public/index.html' }),
     api.registerWorkspace({ id: USAGE, title: 'Voice usage & cost', src: '/plugins/voice-agent/public/usage.html' }),
-    api.registerAction({ id: 'usage', label: 'Usage & cost', icon: 'clock', description: 'See voice minutes and estimated costs.', placements: ['plugin.settings', 'terminal.header'], run: () => api.openWorkspace(USAGE) }),
+    api.registerAction({ id: 'usage', label: 'Usage & cost', icon: 'clock', description: 'See voice minutes and estimated costs.', placements: ['plugin.settings'], run: () => api.openWorkspace(USAGE) }),
     api.registerAction({ id: 'talk', label: 'Voice controls', icon: 'waveform', description: 'Open the conversation and voice settings.', placements: ['plugin.settings'], when: allowed, run: openVoice }),
     api.registerAction({ id: 'voice-off', label: 'Voice Agent', icon: 'waveform', iconOnly: true, pressed: false,
       description: 'Voice Agent · Click to talk to this session', placements: ['terminal.primary'],

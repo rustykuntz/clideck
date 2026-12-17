@@ -102,6 +102,7 @@ function contextUsage(value) {
 function modelName(value) { return typeof value === "string" ? value.trim().slice(0, 64) : ""; }
 function applySessionTelemetry(session, event) {
   if (hasOwn(event, "contextUsage")) session.contextUsage = contextUsage(event.contextUsage);
+  if (hasOwn(event, "awaitingFirstReply")) session.awaitingFirstReply = event.awaitingFirstReply === true;
   if (hasOwn(event, "lastAgentAt")) session.lastAgentAt = epochMs(event.lastAgentAt);
   if (hasOwn(event, "lastUserAt")) session.lastUserAt = epochMs(event.lastUserAt);
   if (hasOwn(event, "model")) session.model = modelName(event.model);
@@ -127,6 +128,7 @@ function respawned(session, event) {
     || (!!event.pid && !!session.pid && event.pid !== session.pid);
 }
 function resetProcessState(session) {
+  session.latestAgent = "";
   session.status = null; session.menu = []; session.menuContext = "";
   session.workStartedAt = 0; session.contextUsage = null; session.model = "";
 }
@@ -142,6 +144,7 @@ function makeSession(ev) {
     name: ev.name || "",                       // optional user label (may be empty; not unique)
     projectId: ev.projectId || null,           // owning project (config.projects) or null → grouped by cwd
     status: null, menu: [], menuContext: "", latestAgent: "", lastAgentMessage: "",
+    awaitingFirstReply: ev.awaitingFirstReply === true,
     contextUsage: contextUsage(ev.contextUsage), lastAgentAt: epochMs(ev.lastAgentAt), model: modelName(ev.model),
     muted: ev.muted === true,
     readAloud: ev.readAloud === true,          // per-session automatic read-aloud (engine-persisted, default off)
@@ -227,6 +230,7 @@ function applyEvent(ev) {
         emit("session:createRejected", ev.error, ev);
       }
       return;
+    case "session.clear.result": emit("session:clearResult", ev); return;   // requester-only {sessionId,success,error?}
     case "session.dispatch": emit("session:dispatch", ev); return;   // {fromId,fromName,toId,toName}
     case "content.show": emit("content:show", ev); return;   // {sessionId,contentId,kind,name,url} — re-emit only; the engine holds the asset and replays it on connect
     case "content.closed": emit("content:closed", ev); return;   // {sessionId,contentId} — the engine dropped an asset; every client retires that tab, and NONE answers back
@@ -326,8 +330,16 @@ function applyEvent(ev) {
       const prev = s.status;
       s.status = ev.state;
       applySessionTelemetry(s, ev);          // contextUsage and the active model ride the status frame
-      if (ev.state === "working" && prev !== "working") s.workStartedAt = Date.now();
-      else if (ev.state === "idle" && prev === "working") emit("session:wentIdle", s.id, Date.now() - (s.workStartedAt || Date.now()));
+      if (ev.awaitingFirstReply === true) {
+        // A conversation reset cancels the old turn, even if idle follows in a separate frame.
+        s.latestAgent = "";
+        s.workStartedAt = 0;
+      } else if (ev.state === "working" && prev !== "working") {
+        s.latestAgent = "";
+        s.workStartedAt = Date.now();
+      } else if (ev.state === "idle" && prev === "working" && s.workStartedAt) {
+        emit("session:wentIdle", s.id, Date.now() - s.workStartedAt);
+      }
       emit("session:update", s.id);
       break;
     }
@@ -335,7 +347,7 @@ function applyEvent(ev) {
     case "agent.final":
       s.latestAgent = ev.text || s.latestAgent;
       if (ev.text) s.lastAgentMessage = ev.text;    // finalized agent message → the pure preview source
-      if (epochMs(ev.at)) s.lastAgentAt = ev.at;
+      if (epochMs(ev.at)) { s.lastAgentAt = ev.at; s.awaitingFirstReply = false; }
       if (!active) s.unread += 1;                   // unread = final while unfocused
       emit("session:update", s.id); emit("chrome");
       if (ev.text) emit("session:final", s.id, ev.text);   // live finals only — reconnect replays none

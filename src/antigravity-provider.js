@@ -35,13 +35,9 @@ const antigravityProvider = {
   finalText: payload => payload.last_assistant_message?.trim(),
   acceptsHook(session, route, payload) {
     // Native subagents run the same workspace hooks, with their own conversation IDs.
-    // The TUI status line identifies the foreground conversation after /new or /resume.
+    // The TUI status line identifies the foreground conversation after /clear or /resume.
     const id = payload.conversation_id || payload.conversationId;
-    if (route === 'context' || !session.resumeHandle || session.resumeHandle === id) {
-      if (id) session.resumeHandle = id;
-      return true;
-    }
-    return false;
+    return route === 'context' || !session.resumeHandle || session.resumeHandle === id;
   },
   resumeMetadata(payload) {
     const handle = payload.conversationId || payload.conversation_id;

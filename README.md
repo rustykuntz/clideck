@@ -12,14 +12,15 @@ for you to review as they go.
 
 *Projects and sessions on the left; the selected agent's terminal on the right.*
 
-## What’s new in 2.9
+## What’s new in 2.10
 
-Give your reviewer the same instructions every time it starts a fresh conversation. Open the session menu, choose **Session settings** and pick your saved prompts in the order you want them. CliDeck puts them together with your first message.
+Working with a whole team of agents? Open a group's menu and choose **Restart all active** or **Clear all active** to refresh everyone at once. Agents that are busy are left alone.
 
-* Pick a model for one session without changing the others. Switch providers in the same place. The new provider starts fresh and your earlier conversations stay in CliDeck history.
-* Turn on automatic clearing for the sessions you want. At 65,000 tokens or more, CliDeck clears after 55 idle minutes. At 256,000 tokens, it clears when the task finishes. You can change that second number.
-* See your own messages in Pi conversation history when you type directly in the terminal.
-* Moving computers? The backup preview shows how many sessions you’re bringing over. If the original transcript is missing, you can still bring along the messages CliDeck recorded.
+* Auto-clear stays out of your way. After you type or send a message, CliDeck waits at least 55 minutes before clearing that session, even when it's over its token limit.
+* Late answers still arrive. When one agent asks another and the wait times out, CliDeck delivers the reply once it's ready.
+* Type `/clear` in Codex and your saved prompts come back for the fresh conversation.
+* Restart or resume a session you never used and it opens fresh instead of failing.
+* **Clear dormant** is now called **Delete dormant**, because that's what it does.
 
 ## Quick start
 

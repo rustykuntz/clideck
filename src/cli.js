@@ -158,6 +158,7 @@ function friendlyError(body, status, pathname) {
     timeout: 'Timed out waiting for the target session.',
     unsupported_target: 'This session does not support ask.',
     target_closed: 'Target session stopped before answering.',
+    no_reply: 'The agent was interrupted or finished without a reply.',
   };
   const hints = {
     user_typing: 'Try again after a few seconds without user input. --steer does not bypass this protection.',
@@ -172,11 +173,13 @@ function friendlyError(body, status, pathname) {
     timeout: 'Use clideck ask status to check progress. The work may still be running; do not resend it blindly.',
     unsupported_target: 'Run clideck agents and choose an idle agent without the no-ask marker.',
     target_closed: 'Run clideck agents again and choose a current peer.',
+    no_reply: 'Part of the work may be done. Check its state before asking again.',
     missing_caller: 'Run this command inside a live CliDeck session.',
     unknown_caller: 'Run this command from the current CliDeck terminal, not a saved session id.',
     unavailable: 'Refresh with clideck agents before retrying; the session may be closing.',
     invalid_target: 'Use an address from clideck agents --all: @project/session.',
   };
+  if (body.lateReply) hints.timeout = 'The agent is still working. Its reply will be sent to this session automatically. Do not resend the ask.';
   const message = body.message || messages[body.error] || body.error || `CliDeck request failed (${status}).`;
   return `${message}\nHint: ${hints[body.error] || 'Run clideck --help to check the command and its options.'}`;
 }

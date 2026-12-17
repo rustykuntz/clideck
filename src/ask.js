@@ -155,9 +155,10 @@ function userTypingResponse() {
 }
 
 class AskCoordinator {
-  constructor(onDispatch = () => {}) {
+  constructor(onDispatch = () => {}, onLateReply = null) {
     this.active = new Map();
     this.onDispatch = onDispatch;
+    this.onLateReply = onLateReply;
   }
 
   isActive(sessionId) {
@@ -191,6 +192,8 @@ class AskCoordinator {
     return new Promise((resolve) => {
       let responded = false;
       let released = false;
+      const sentAt = Date.now();
+      const lateReply = Boolean(this.onLateReply && source.fromId);
       const finishResponse = (result) => {
         if (responded) return;
         responded = true;
@@ -201,23 +204,35 @@ class AskCoordinator {
         released = true;
         clearTimeout(timer);
         session.off('event', onEvent);
+        session.off('turn-without-reply', onLost);
         this.active.delete(session.id);
       };
       const onEvent = (event) => {
         if (event.type === 'agent.final') {
+          const late = responded && lateReply;
           release();
           finishResponse({ ok: true, answer: event.text });
+          if (late) {
+            try { this.onLateReply({ ...source, toId: session.id, sentAt, answer: event.text }); }
+            catch (error) { console.error(`Late reply from ${session.id} was not saved: ${error.message}`); }
+          }
         } else if (event.type === 'session.closed') {
           release();
           finishResponse({ ok: false, error: 'target_closed' });
         }
       };
+      // The asked turn is over. Any later reply answers something else.
+      const onLost = () => {
+        release();
+        finishResponse({ ok: false, error: 'no_reply' });
+      };
       const timer = setTimeout(() => {
-        finishResponse({ ok: false, error: 'timeout' });
+        finishResponse({ ok: false, error: 'timeout', ...(lateReply && { lateReply }) });
       }, timeoutMs);
 
       this.active.set(session.id, true);
       session.on('event', onEvent);
+      session.on('turn-without-reply', onLost);
       if (!session.sendPrompt(text)) {
         release();
         finishResponse({ ok: false, error: 'unavailable' });

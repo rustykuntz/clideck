@@ -57,8 +57,7 @@ capability; reload the browser for the host audio capability.
 
 ## Usage & cost
 
-Open **Usage & cost** from the plugin's settings, session plugin menu or voice
-controls. The page shows voice minutes, estimated USD cost, daily activity and
+Open **Usage & cost** from the plugin's settings or voice controls. The page shows voice minutes, estimated USD cost, daily activity and
 per-session totals. Filter by 7, 30, 90 days or all time, and by session. Click a
 chart bar for that day's time and cost; expand Daily totals for the full period.
 

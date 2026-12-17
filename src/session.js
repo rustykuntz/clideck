@@ -70,11 +70,23 @@ class AgentSession extends EventEmitter {
     this.wakeConfig = options.wakeConfig || (() => ({}));
     const resumed = Boolean(options.providerOptions?.resumeHandle);
     const wake = resumed ? options.wakeState : null;
+    // Fresh until a turn starts. Pasted prompts are lost if the CLI closes before they are sent.
     this.freshConversation = resumed ? wake?.freshConversation === true : true;
+    this.promptsPasted = false;
+    // lastAgentAt spans conversations for sidebar ordering. The header follows only the current one.
+    this.awaitingFirstReply = !resumed || wake?.awaitingFirstReply === true;
     const lastCompletion = this.lastAgentAt >= this.lastUserAt ? this.lastAgentAt : 0;
     this.completedAt = resumed ? (wake?.completedAt ?? lastCompletion ?? 0) : 0;
+    this.userActiveAt = wake?.userActiveAt || 0;
+    this.interrupted = false;
     this.wakeTokens = wake?.usedTokens ?? null;
     this.awaitingNativeIdle = this.provider.id === 'antigravity';
+    this.turnStarted = false;
+    this.queuedPrompt = false;
+    // Screen clear count when a /clear was typed, until the fresh screen confirms it.
+    this.typedClear = null;
+    // The conversation replaced by CliDeck's own clear.
+    this.clearedHandle = '';
     this.now = options.now || Date.now;
     this.userActivityUntil = 0;
     this.autoClearTimer = null;
@@ -190,6 +202,7 @@ class AgentSession extends EventEmitter {
       live: true,
       bracketedPaste: this.bracketedPasteMode,
       projectId: this.projectId ?? null,
+      awaitingFirstReply: this.awaitingFirstReply,
       ...(this.lastAgentAt && { lastAgentAt: this.lastAgentAt }),
       ...(this.lastUserAt && { lastUserAt: this.lastUserAt }),
       ...(this.contextUsage !== undefined && { contextUsage: this.contextUsage }),
@@ -199,11 +212,11 @@ class AgentSession extends EventEmitter {
   }
 
   pasteStartupPrompts(confirmedReset = false) {
-    if (!this.freshConversation || !this.promptIds.length || !this.provider.resetCommand
+    if (!this.freshConversation || this.promptsPasted || !this.promptIds.length || !this.provider.resetCommand
       || !this.terminal || !this.sessionStarted || (!confirmedReset && !this.bracketedPasteMode) || !betweenWakes(this)) return;
     const prefix = firstMessage(this, '');
     if (!prefix) return;
-    this.freshConversation = false;
+    this.promptsPasted = true;
     this.stagedPrefix = prefix;
     this.saveWakeState();
     this.paste(prefix);
@@ -211,16 +224,35 @@ class AgentSession extends EventEmitter {
 
   scheduleAutoClear() {
     clearTimeout(this.autoClearTimer);
-    if (!this.terminal || !betweenWakes(this) || this.nativeDraftStarted) return;
+    if (!this.terminal || !betweenWakes(this) || this.hasDraft()) return;
     const deadline = autoClearAt(this);
     if (!Number.isFinite(deadline)) return;
     this.autoClearTimer = setTimeout(() => {
       this.flushScreen();
-      if (!betweenWakes(this) || this.nativeDraftStarted || autoClearAt(this) > this.now()) return;
-      if (this.isUserTyping()) this.scheduleAutoClear();
+      if (!betweenWakes(this) || this.hasDraft()) return;
+      if (this.isUserTyping() || autoClearAt(this) > this.now()) this.scheduleAutoClear();
       else this.resetWithNativeInput([]);
     }, Math.max(0, Math.max(deadline, this.userActivityUntil) - this.now()));
     this.autoClearTimer.unref();
+  }
+
+  // Clear on request. The auto-clear opt-in, age and size rules do not apply.
+  async clearConversation() {
+    if (!this.terminal || this.closed || !this.provider.resetCommand) return { ok: false, error: 'unsupported' };
+    this.flushScreen();
+    if (this.freshConversation) return { ok: true };
+    if (!betweenWakes(this) || this.awaitingNativeIdle || this.hasDraft() || this.isUserTyping()) {
+      return { ok: false, error: 'busy' };
+    }
+    return this.resetWithNativeInput([]).completion;
+  }
+
+  confirmTypedClear() {
+    if (this.typedClear === null
+      || !this.provider.freshScreen(this.screen.lines().slice(-this.screen.rows), this.screen.clearCount > this.typedClear)) return;
+    this.typedClear = null;
+    this.resetConversation();
+    this.pasteStartupPrompts(true);
   }
 
   resetWithNativeInput(keys) {
@@ -237,7 +269,9 @@ class AgentSession extends EventEmitter {
   saveWakeState() {
     this.emit('wake-state', {
       freshConversation: this.freshConversation,
+      awaitingFirstReply: this.awaitingFirstReply,
       completedAt: this.completedAt,
+      userActiveAt: this.userActiveAt,
       usedTokens: this.wakeTokens,
     });
   }
@@ -251,12 +285,19 @@ class AgentSession extends EventEmitter {
       this.emit('conversation-cleared');
     }
     this.freshConversation = confirmed;
+    this.promptsPasted = false;
     this.stagedPrefix = '';
     this.nativeDraftStarted = false;
     this.completedAt = 0;
+    this.userActiveAt = 0;
+    this.interrupted = false;
     this.wakeTokens = null;
-    this.setContextUsage(null);
+    this.latestUpdate = '';
+    this.awaitingFirstReply = true;
+    this.contextUsage = null;
     this.saveWakeState();
+    this.scheduleAutoClear();
+    if (this.status) this.emitProtocol('status', { state: this.status, contextUsage: null, awaitingFirstReply: true });
   }
 
   emitProtocol(type, fields = {}) {
@@ -308,8 +349,10 @@ class AgentSession extends EventEmitter {
     if (!this.screenBuffer) return;
     const data = this.screenBuffer;
     this.screenBuffer = '';
+    if (this.restarting) return;
     this.screen.write(data);
     this.analyzeScreen();
+    this.confirmTypedClear();
     this.settlePendingFinal();
     this.pasteStartupPrompts();
     this.submitCloseIfReady();
@@ -342,6 +385,7 @@ class AgentSession extends EventEmitter {
       if (this.pendingSubmission?.submitted) this.pendingSubmission = null;
     }
     const changed = this.status !== state;
+    if (changed && state === 'working') this.latestUpdate = '';
     this.status = state;
     if (state === 'idle') {
       this.pasteStartupPrompts();
@@ -446,7 +490,8 @@ class AgentSession extends EventEmitter {
       if (menu.choices.length) this.setStatus('idle');
     }
 
-    if (this.sessionStarted && this.status === null && hasInputPrompt(lines)) {
+    // Antigravity draws its prompt while still signing in. Its native idle status marks it ready.
+    if (this.sessionStarted && this.status === null && !this.awaitingNativeIdle && hasInputPrompt(lines)) {
       this.setStatus('idle');
     }
 
@@ -461,6 +506,7 @@ class AgentSession extends EventEmitter {
 
   handleOutput(data) {
     this.queueOutput(data, Boolean(this.provider.screen));
+    if (this.restarting) return;
     if (!this.resumeHandle && this.provider.captureResumeHandle) {
       this.resumeOutput = `${this.resumeOutput}${data}`.slice(-64 * 1024);
       const handle = this.provider.captureResumeHandle(this.resumeOutput);
@@ -505,6 +551,7 @@ class AgentSession extends EventEmitter {
 
   finalizeTurn() {
     if (!this.turnOpen) return;
+    let replied = false;
     const hasCanonicalFinal = Boolean(this.pendingFinalText);
     const candidate = this.pendingFinalText
       || (this.provider.screenFinalFallback === false ? '' : this.currentCandidate());
@@ -515,6 +562,11 @@ class AgentSession extends EventEmitter {
       }
       const at = this.now();
       this.lastAgentAt = at;
+      if (this.awaitingFirstReply) {
+        this.awaitingFirstReply = false;
+        this.saveWakeState();
+      }
+      replied = true;
       this.emitProtocol('agent.final', { text: candidate, at });
     }
     this.endReply('The turn ended without a text reply.');
@@ -523,28 +575,35 @@ class AgentSession extends EventEmitter {
     this.baselineCandidate = candidate;
     this.lastUpdate = '';
     this.pendingFinalText = '';
+    return replied;
   }
 
   finishTurn(completed = false) {
     if (completed && this.turnOpen) {
       this.completedAt = this.now();
+      this.interrupted = false;
       this.freshConversation = false;
       this.saveWakeState();
     }
     this.pendingPromptEchoes = [];
     this.pendingFinal = false;
-    this.finalizeTurn();
+    const started = this.turnStarted;
+    this.turnStarted = false;
+    if (!this.finalizeTurn() && started) this.emit('turn-without-reply');
     this.setStatus('idle');
   }
 
   cancelTurn() {
-    this.completedAt = 0;
+    this.interrupted = !this.freshConversation;
+    this.completedAt = this.interrupted ? this.now() : 0;
     this.saveWakeState();
     this.endReply('The agent was interrupted.');
     this.pendingPromptEchoes = [];
     this.pendingFinal = false;
     this.pendingFinalText = '';
     this.turnOpen = false;
+    if (this.turnStarted) this.emit('turn-without-reply');
+    this.turnStarted = false;
     this.currentTask = '';
     this.lastUpdate = '';
     this.setStatus('idle');
@@ -570,6 +629,7 @@ class AgentSession extends EventEmitter {
     // Codex can submit several prompts (including steering) within one turn.
     // Record those before the duplicate-start lifecycle guard.
     if (route === 'start') {
+      this.typedClear = null;
       this.stagedPrefix = '';
       this.nativeDraftStarted = false;
       this.abortWakeReset('A task started before the conversation was cleared.');
@@ -585,6 +645,12 @@ class AgentSession extends EventEmitter {
     this.setModel(this.provider.model?.(payload));
     if (route === 'context') {
       if (this.provider.id === 'antigravity') {
+        // Antigravity has no clear hook. After /clear its status line switches to a
+        // conversation without usage; /resume reports the resumed conversation's usage.
+        const id = payload.conversation_id;
+        if (id && this.resumeHandle && id !== this.resumeHandle && payload.context_window?.current_usage === null) {
+          this.handleHook('session-start', { source: 'clear' });
+        }
         this.awaitingNativeIdle = payload.agent_state !== 'idle' || this.turnOpen;
         if (payload.agent_state === 'reviewing' || !this.awaitingNativeIdle) this.setStatus('idle');
         if (this.turnOpen && ['working', 'tool_use'].includes(payload.agent_state)) this.setStatus('working');
@@ -594,6 +660,9 @@ class AgentSession extends EventEmitter {
       return;
     }
     if (route === 'start') {
+      // turnOpen is already set for a message CliDeck sent. Only a second start is queued input.
+      this.queuedPrompt = this.turnStarted;
+      this.turnStarted = true;
       if (this.replyOwner?.nativeTurnId && turnId && this.replyOwner.nativeTurnId !== turnId) this.endReply('A different native turn started.');
       if (turnId) this.activeHookTurn = turnId;
       this.beginTurn();
@@ -601,9 +670,12 @@ class AgentSession extends EventEmitter {
       return;
     }
     if (route === 'stop') {
-      // Antigravity sends Stop before it drains queued input. Only a subsequent
-      // idle status from the foreground conversation makes it safe to clear.
-      if (this.provider.id === 'antigravity') this.awaitingNativeIdle = true;
+      // Antigravity, and Claude after input queued during the turn, send Stop
+      // before running that input as a new turn without a start hook. Only a
+      // later native idle or Stop makes it safe to clear.
+      this.awaitingNativeIdle = this.provider.id === 'antigravity'
+        || (this.provider.id === 'claude-code' && this.queuedPrompt);
+      this.queuedPrompt = false;
       if (this.provider.id === 'gemini') this.wakeTokens = payload.wakeTokens ?? null;
       this.completeHookTurn(turnId);
       this.pendingFinalText = this.provider.finalText?.(payload) || '';
@@ -618,6 +690,7 @@ class AgentSession extends EventEmitter {
     }
     if (route === 'idle' || route === 'session-end') {
       if (route === 'session-end') this.observedCodexTurn = '';
+      this.awaitingNativeIdle = false;
       this.completeHookTurn(turnId);
       this.analyzeScreen();
       this.finishTurn();
@@ -634,6 +707,8 @@ class AgentSession extends EventEmitter {
       }
       if (source !== 'compact') {
         this.sessionStarted = true;
+        // The native ID is saved from here on. Save with it that the conversation is still empty.
+        if (this.freshConversation) this.saveWakeState();
         this.analyzeScreen();
         if (this.provider.id === 'codex' && !this.turnOpen) this.setStatus('idle');
         this.pasteStartupPrompts();
@@ -700,6 +775,11 @@ class AgentSession extends EventEmitter {
     return this.now() < this.userActivityUntil;
   }
 
+  hasDraft() {
+    return this.nativeDraftStarted || (this.interrupted && this.provider.restoresInterruptedPrompt === true
+      && /[^│┃❯›>\s]/u.test(this.screen.cursorLine()));
+  }
+
   isSubmitting() {
     return Boolean(this.pendingSubmission && !this.pendingSubmission.submitted);
   }
@@ -741,11 +821,11 @@ class AgentSession extends EventEmitter {
     this.flushScreen();
     const options = { origin: fromUser ? 'desktop' : origin, requestId };
     const deliver = () => {
+      if (fromUser) this.userActiveAt = this.now();
       let message = prompt;
-      if (this.freshConversation && this.provider.resetCommand && this.promptIds.length) {
+      if (this.freshConversation && !this.promptsPasted && this.provider.resetCommand && this.promptIds.length) {
         message = firstMessage(this, prompt);
-        this.freshConversation = false;
-        this.saveWakeState();
+        this.promptsPasted = true;
       }
       this.startPrompt(message, options);
       return this.pendingSubmission.completion;
@@ -761,7 +841,7 @@ class AgentSession extends EventEmitter {
     if (requireIdle && !betweenWakes(this)) return false;
     if (fromUser) this.markUserActivity();
     else if (this.isUserTyping() || this.isSubmitting()) return false;
-    if (betweenWakes(this) && !this.nativeDraftStarted && autoClearAt(this) <= this.now()) {
+    if (betweenWakes(this) && !this.hasDraft() && autoClearAt(this) <= this.now()) {
       resetBeforeWake(this, deliver);
     } else {
       deliver();
@@ -853,7 +933,7 @@ class AgentSession extends EventEmitter {
           return keys.length === 1 ? this.pendingSubmission.completion : undefined;
         }
       }
-      if (fromUser && betweenWakes(this) && !this.nativeDraftStarted && autoClearAt(this) <= this.now()
+      if (fromUser && betweenWakes(this) && !this.hasDraft() && autoClearAt(this) <= this.now()
           && (/^[^\x00-\x1f\x7f/]/u.test(input) || input.startsWith(BRACKETED_PASTE_START))) {
         return this.resetWithNativeInput([input]).completion;
       }
@@ -872,9 +952,10 @@ class AgentSession extends EventEmitter {
     // old reading on submission; only a native hook may bind the new rollout.
     if (this.provider.id === 'codex' && !this.menu.length
       && (input === '\r' || input === '\n')
-      && this.provider.screen.hasInputCommand(this.screen.lines(), '/clear')) {
+      && this.provider.screen.submitsCommand(this.screen.lines(), '/clear')) {
       // The raw Enter has not reached the CLI yet. Preserve its recovery handle
       // until the native hook supplies the replacement.
+      if (betweenWakes(this)) this.typedClear = this.screen.clearCount;
       this.resetConversation(false);
       this.awaitingClearHook = true;
     }
@@ -888,6 +969,8 @@ class AgentSession extends EventEmitter {
       this.beginTurn();
       this.setStatus('working');
     }
+    // Recorded after the checks above: typing into a session already due still clears it first.
+    if (fromUser && this.isUserTyping()) this.userActiveAt = this.now();
     this.terminal.write(input);
     if (this.status === 'working' && input === this.provider.interruptInput) {
       this.cancelTurn();
@@ -926,6 +1009,7 @@ class AgentSession extends EventEmitter {
       model: this.model,
       bracketedPaste: this.bracketedPasteMode,
       projectId: this.projectId ?? null,
+      awaitingFirstReply: this.awaitingFirstReply,
       ...(this.lastAgentAt && { lastAgentAt: this.lastAgentAt }),
       ...(this.lastUserAt && { lastUserAt: this.lastUserAt }),
       ...(this.contextUsage !== undefined && { contextUsage: this.contextUsage }),

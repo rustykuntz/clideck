@@ -16,6 +16,8 @@ const claudeProvider = {
   resetCommand: '/clear',
   closeInput: '\x04\x04',
   interruptInput: '\x1b',
+  // Esc before any reply puts the message back in the input box.
+  restoresInterruptedPrompt: true,
   // Stop supplies the canonical reply; the screen remains preview/menu input, never final-message truth.
   finalizeOnStop: true,
   screenFinalFallback: false,
